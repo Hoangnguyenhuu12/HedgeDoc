@@ -1,6 +1,7 @@
 import { MoonIcon, PanelLeftCloseIcon, PlusIcon, SearchIcon, SquarePenIcon, SunIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { DocIcon } from "@/components/doc-icon";
+import { LogoMark } from "@/components/logo";
 import { Tip } from "@/components/tip";
 import { Button } from "@/components/ui/button";
 import { IndeterminateBar, SkeletonLines } from "@/components/ui/xevrion-loader-set";
@@ -23,7 +24,7 @@ export function Sidebar({ onAddFiles, onCollapse, onNavigate }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
       <div className="flex h-14 shrink-0 items-center justify-between pr-2 pl-5">
-        <h1 className="text-base font-semibold">HedgeDoc</h1>
+        <h1 className="flex items-center gap-2 text-base font-semibold"><LogoMark className="size-5" /> HedgeDoc</h1>
         <Tip label="Ẩn thanh bên">
           <Button variant="ghost" size="icon" aria-label="Ẩn thanh bên" onClick={onCollapse}>
             <PanelLeftCloseIcon className="size-5" />
