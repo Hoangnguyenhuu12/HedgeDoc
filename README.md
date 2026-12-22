@@ -69,6 +69,15 @@ HedgeDoc/
 
 ## 3. Hướng dẫn khởi chạy
 
+### Cài đặt lần đầu
+Đặt ba kho `document-quality-gate`, `document-ocr-engine`, `document-rag-engine` cạnh thư mục `HedgeDoc`, rồi:
+```bash
+cd HedgeDoc
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+copy .env.example .env                # rồi chọn mô hình trong .env
+```
+
 ### Chạy ứng dụng
 Trên Windows, bấm đúp **Mo HedgeDoc.bat**. Hoặc:
 ```bash
@@ -86,6 +95,7 @@ npm run build                         # ghi kết quả vào web/, sau đó tả
 ```
 
 ### Chạy kiểm thử tự động
+Cần có `.env` trỏ tới mô hình dùng được, vì một số kiểm thử gọi mô hình thật.
 ```bash
 pytest HedgeDoc/tests/ -v
 ```
