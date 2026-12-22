@@ -1,7 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-width="2" stroke-linecap="round">
   <!-- The logo with fewer, thicker lines, to stay clear at 16 pixels; white on a dark tab bar -->
   <style>path{stroke:#000}@media (prefers-color-scheme:dark){path{stroke:#fff}}</style>
-  <path d="M3 28L28.4 18.8M3 28L25.6 13.3M3 28L21.8 8.6M3 28L16.9 4.9"/>
-  <!-- The baseline sits on whole pixels, so that it stays level and sharp -->
-  <path d="M2 29H31" stroke-linecap="butt" shape-rendering="crispEdges"/>
+  <path d="M3 27.5H29.5M3 27.5L28.7 21.1M3 27.5L26.4 15.1M3 27.5L22.7 9.8M3 27.5L17.8 5.5"/>
 </svg>
