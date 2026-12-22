@@ -53,16 +53,7 @@ Tài liệu này tổng hợp toàn bộ tiến độ đã thực hiện và dan
   - Bổ sung `is_clarification_context()` và `resolve_document_from_context()` trong `language_utils.py`.
   - Xử lý mượt mà khi hệ thống hỏi: *"Bạn muốn tóm tắt cuốn sách nào?"* và người dùng gõ số thứ tự (`"cuốn thứ nhất"`, `"cuốn 2"`, `"1"`, `"2"`, `"first"`) hoặc từ khóa ngắn (`"Tony"`, `"Hoàng tử bé"`): hệ thống mapping chính xác vào tài liệu và kích hoạt ngay luồng tóm tắt chuyên sâu 3 phần mà không bắt người dùng nhập lại.
 
-### Ưu tiên 3: Tham khảo Kiến trúc từ `LV_platform`
-- [x] **Nghiên cứu & Đối chiếu giải pháp RAG từ folder `LV_platform`**:
-  - Rà soát kiến trúc AI tại `F:\LV_Platform\docs\ai` và `F:\LV_Platform\docs\ai-agent`:
-    - **Cổng AI nội bộ kép (Dual Provider)**: `http://<internal-server>:4000/v1` (LiteLLM đứng trước vLLM) hỗ trợ chuẩn OpenAI API tương thích với model chat `google/gemma-4-26B-A4B-it`, vision `Qwen/Qwen3-VL-8B-Instruct`, embedding `BAAI/bge-m3` (1024 chiều).
-    - **Bóc tách OCR Multimodal**: Đang dùng cụm VLM nội bộ `http://<internal-server>:8003/v1` với `Qwen/Qwen3-VL-8B-Instruct-FP8`.
-    - **Tìm kiếm Fulltext**: Tích hợp SQL Server Fulltext Search cho văn bản QLVB.
-    - **Frontend React Guest Plugin**: Kiến trúc Shadow DOM tách biệt hoàn toàn CSS Host & Guest, slot-based headless models kiểm thử độc lập không phụ thuộc DOM.
-  - Đối chiếu với HedgeDoc: HedgeDoc đã tích hợp Hybrid Retriever 2 tầng (ChromaDB Dense Vectors + Okapi BM25 Lexical Ranking + RRF Fusion Reciprocal Rank + Parent-Child context expansion) hoàn toàn tương thích và đáp ứng trọn vẹn tiêu chuẩn cao cấp của hệ thống.
-
-### Ưu tiên 4: Kỹ thuật & Hạ tầng (Backend & Dependencies)
+### Ưu tiên 3: Kỹ thuật & Hạ tầng (Backend & Dependencies)
 - [x] **Nâng cấp SDK Google GenAI**:
   - Đã cài đặt chính thức SDK mới `google-genai==2.29.0`.
   - Cập nhật `F:\document-rag-engine\src\generation\llm_provider.py` (`GeminiLLMProvider`) và `F:\document-rag-engine\src\embeddings\embedding_provider.py` (`GeminiEmbeddingProvider`) sang `google.genai.Client` và `google.genai.types.GenerateContentConfig`.
