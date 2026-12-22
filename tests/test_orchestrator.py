@@ -54,14 +54,12 @@ def test_orchestrator_streaming_query(clean_pdf):
 
     # 1. Test frontdesk streaming response
     greeting_stream = orchestrator.stream_query("Xin chào")
-    assert "thought" in greeting_stream
     assert greeting_stream["agent_route"] == "frontdesk_direct"
     tokens = list(greeting_stream["stream"])
     assert len(tokens) > 0
 
     # 2. Test document research streaming response
     research_stream = orchestrator.stream_query("Pipeline Verification")
-    assert "thought" in research_stream
     assert "citations" in research_stream
     if research_stream.get("stream"):
         res_tokens = list(research_stream["stream"])

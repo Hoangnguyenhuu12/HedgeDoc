@@ -4,6 +4,7 @@ Detects English vs Vietnamese to automatically adapt all agent responses.
 """
 
 import re
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 
 def detect_language(text: str) -> str:
@@ -101,9 +102,6 @@ def is_summarization_query(query: str) -> bool:
         r"\bnoi ve gi\b",
         r"\bco gi hay\b",
         r"\bgioi thieu sach\b",
-        r"\bcuon sach nay\b",
-        r"\bsach nay\b",
-        r"\btai lieu nay\b",
         r"\bsummarize\b",
         r"\bsummary\b",
         r"\bwhat is .* about\b",
@@ -112,45 +110,53 @@ def is_summarization_query(query: str) -> bool:
     return any(re.search(p, q) for p in patterns)
 
 
+# Words that say "a document" without saying which one, or carry no meaning on their own
+_GENERIC_WORDS = set(
+    "tom tat tong quan noi dung chinh cuon sach tai lieu file van ban nay do kia giup cho toi minh em hay ve cua "
+    "cac nhung nhat thu mot cai la gi co the duoc voi va trong tren theo su viec ngan gon chi tiet day du "
+    "toan bo tat ca gioi thieu gi hay khong nhe a di xin vui long y diem "
+    "summarize summary overview document book this the a an of what is about me for please main content"
+    .split()
+)
+
+
+def is_generic_summary(query: str) -> bool:
+    """True when a summary request names no topic ("Tóm tắt tài liệu này giúp tôi")."""
+    return all(w in _GENERIC_WORDS for w in re.findall(r"\w+", strip_vietnamese_accents(query)))
+
+
 def match_target_document(query: str, indexed_docs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """
-    Finds which indexed document the user is referring to based on query tokens.
+    Finds which indexed document the user is referring to based on whole words of its title.
     Returns matched document dict, or None if ambiguous/not found.
     """
     if not indexed_docs:
         return None
 
     q_norm = strip_vietnamese_accents(query)
+    q_words = re.findall(r"\w+", q_norm)
+    q_phrase = f" {' '.join(q_words)} "
 
-    best_match = None
-    best_score = 0
-
+    scored = []
     for doc in indexed_docs:
-        fname = doc.get("file_name", "")
-        clean_t = clean_doc_title(fname)
-        t_norm = strip_vietnamese_accents(clean_t)
+        t_words = re.findall(r"\w+", strip_vietnamese_accents(clean_doc_title(doc.get("file_name", ""))))
+        t_phrase = f" {' '.join(t_words)} "
+        matched = {w for w in t_words if len(w) > 1 and w in q_words and w not in _GENERIC_WORDS}
 
-        # Check full title phrase match (e.g. 'ca phe cung tony', 'hoang tu be')
-        t_words = [w for w in re.findall(r"\b\w+\b", t_norm) if len(w) > 1]
-        matched_words = [w for w in t_words if w in q_norm]
-
-        if t_norm in q_norm:
-            score = 100 + len(t_norm)
-        elif len(q_norm) >= 3 and q_norm in t_norm:
-            score = 80 + len(q_norm)
-        elif len(matched_words) >= 2:
-            score = len(matched_words) * 10
-        elif len(matched_words) == 1 and len(matched_words[0]) >= 4 and matched_words[0] in q_norm:
-            score = 25
+        if t_words and t_phrase in q_phrase:
+            score = 100 + len(t_phrase)
+        elif len(q_norm) >= 3 and q_phrase.strip() and q_phrase in t_phrase:
+            score = 80
+        elif len(matched) >= 2 or any(len(w) >= 4 and not w.isdigit() for w in matched):
+            score = len(matched) * 10
         else:
             score = 0
+        scored.append((score, doc))
 
-        if score > best_score:
-            best_score = score
-            best_match = doc
-
-    if best_score >= 10:
-        return best_match
+    best_score = max(score for score, _ in scored)
+    best = [doc for score, doc in scored if score == best_score]
+    if best_score > 0 and len(best) == 1:
+        return best[0]
 
     # If only 1 indexed document and query asks 'sách này' or 'tài liệu này'
     generic_refs = ["sach nay", "tai lieu nay", "cuon sach nay", "cuon nay", "this book", "this document"]
@@ -159,6 +165,47 @@ def match_target_document(query: str, indexed_docs: List[Dict[str, Any]]) -> Opt
             return indexed_docs[0]
 
     return None
+
+
+_FOLLOWUP_HEADINGS = (
+    "gợi ý tra cứu", "gợi ý câu hỏi", "gợi ý khai thác", "câu hỏi gợi ý",
+    "follow-up", "suggested question",
+    # The model sometimes repeats the wording of the summary prompt instead of its heading
+    "các câu hỏi mà các đoạn trích", "câu hỏi mà các đoạn trích", "câu hỏi cụ thể mà",
+    "questions that the passages", "specific follow-up"
+)
+
+
+def split_followups(stream: Iterable[str], followups: List[str]) -> Iterator[str]:
+    """
+    Passes the answer through and cuts off the "suggested questions" section the model adds at the end.
+    The questions found there are appended to `followups` once the stream is finished.
+    """
+    line, tail = "", None  # `line` holds text back only while it may still become such a heading
+    for token in stream:
+        if tail is not None:
+            tail += token
+            continue
+        line += token
+        while tail is None and line:
+            head, newline, rest = line.partition("\n")
+            start = head.lower().lstrip("#*_ \t0123456789.)")
+            if any(start.startswith(h) for h in _FOLLOWUP_HEADINGS):
+                tail = line
+            elif newline:
+                yield head + newline
+                line = rest
+            elif any(h.startswith(start) for h in _FOLLOWUP_HEADINGS):
+                break  # could still grow into a heading
+            else:
+                yield line
+                line = ""
+                break
+    if tail is None:
+        if line:
+            yield line
+    else:
+        followups.extend(extract_followup_suggestions(tail)[:3])
 
 
 def extract_followup_suggestions(text: str) -> List[str]:
@@ -172,16 +219,14 @@ def extract_followup_suggestions(text: str) -> List[str]:
     for line in lines:
         line_clean = line.strip()
         lower_line = line_clean.lower()
-        if any(h in lower_line for h in ["gợi ý tra cứu", "gợi ý câu hỏi", "follow-up question", "suggested question", "câu hỏi gợi ý"]):
+        if any(h in lower_line for h in _FOLLOWUP_HEADINGS):
             collecting = True
             continue
         if collecting:
-            match = re.match(r"^[-*•\d\.\)]\s*(?:\[|\()?([^\]\)]+)(?:\]|\))?$", line_clean)
-            if not match:
-                match = re.match(r"^[-*•\d\.\)]\s*(.+)$", line_clean)
+            match = re.match(r"^(?:[-*•]|\d+[.)])\s*(.+)$", line_clean)
             if match:
-                sug = match.group(1).strip().strip("[]\"'")
-                if len(sug) > 6 and sug not in suggestions:
+                sug = match.group(1).strip("[]\"'“”* ")
+                if len(sug) > 6 and sug.endswith("?") and sug not in suggestions:
                     suggestions.append(sug)
             elif not line_clean:
                 continue
@@ -189,39 +234,6 @@ def extract_followup_suggestions(text: str) -> List[str]:
                 if line_clean.startswith("#") or line_clean.startswith("**"):
                     break
     return suggestions[:4]
-
-
-def is_legal_inquiry(query: str) -> bool:
-    """Detects whether user is looking for laws, legal clauses, contracts, or regulations."""
-    q = strip_vietnamese_accents(query)
-    patterns = [
-        r"\bquy dinh\b",
-        r"\bdieu khoan\b",
-        r"\bdieu le\b",
-        r"\bhop dong\b",
-        r"\bvan ban luat\b",
-        r"\bphap ly\b",
-        r"\bnghi dinh\b",
-        r"\bthong tu\b",
-        r"\bterms and conditions\b",
-        r"\bregulations?\b",
-        r"\bclauses?\b",
-        r"\blegal\b",
-        r"\bcontract\b",
-        r"\bbylaws?\b"
-    ]
-    return any(re.search(p, q) for p in patterns)
-
-
-def is_legal_document(file_name: str) -> bool:
-    """Checks whether the document title suggests a legal, contractual or regulatory document."""
-    t = strip_vietnamese_accents(clean_doc_title(file_name))
-    legal_keywords = [
-        "luat", "nghi dinh", "thong tu", "quyet dinh", "hop dong",
-        "dieu le", "quy che", "quy dinh", "phap luat", "chinh sach",
-        "contract", "agreement", "policy", "regulation", "statute", "terms", "bylaws"
-    ]
-    return any(kw in t for kw in legal_keywords)
 
 
 def is_clarification_context(chat_history: Optional[List[Dict[str, str]]]) -> bool:
@@ -237,9 +249,10 @@ def is_clarification_context(chat_history: Optional[List[Dict[str, str]]]) -> bo
         return False
     c_lower = last_assistant.lower()
     markers = [
+        "bạn muốn tóm tắt tài liệu nào",
         "tóm tắt cuốn sách hay tài liệu nào",
         "vui lòng chọn bên dưới hoặc cho tôi biết tên tác phẩm",
-        "which book or document would you like me to summarize",
+        "which document would you like me to summarize",
         "đang muốn tra cứu nội dung này trong tài liệu nào",
         "which document would you like to query"
     ]

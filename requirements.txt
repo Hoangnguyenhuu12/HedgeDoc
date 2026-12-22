@@ -13,8 +13,11 @@ google-genai>=0.1.0
 google-generativeai>=0.8.0  # Optional fallback
 # openai>=1.0.0 # Bỏ comment khi cần dùng thêm OpenAI / DeepSeek
 
-# Frontend UI
-streamlit>=1.32.0
+# Web interface
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+httpx>=0.27.0
 
 # Testing & Quality
 pytest>=7.4.0

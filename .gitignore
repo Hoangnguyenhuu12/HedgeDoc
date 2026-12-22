@@ -19,4 +19,9 @@ htmlcov/
 
 # Application data
 data/chroma_db/
-data/processed/
+
+# Frontend
+frontend/node_modules/
+
+# Settings of this computer only
+.claude/

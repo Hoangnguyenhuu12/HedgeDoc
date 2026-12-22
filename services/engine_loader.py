@@ -44,7 +44,18 @@ def get_ocr_pipeline(enable_vlm: bool = False) -> Any:
     pkg_dir = WORKSPACE_ROOT / "document-ocr-engine" / "src"
     _load_package("doc_ocr_pkg", pkg_dir)
     import doc_ocr_pkg.pipeline.ocr_pipeline as ocr_p
-    return ocr_p.DocumentOCRPipeline(enable_vlm=enable_vlm)
+    options = {
+        "window_size": config.OCR_WINDOW_SIZE,
+        "min_char_threshold": config.OCR_MIN_CHAR_THRESHOLD
+    }
+    if config.OCR_TESSDATA_DIR:
+        options["tessdata_dir"] = config.OCR_TESSDATA_DIR
+        options["tesseract_language"] = config.OCR_LANGUAGE
+    if config.OCR_BASE_URL:
+        options["vlm_base_url"] = config.OCR_BASE_URL
+    if config.OCR_MODEL:
+        options["vlm_model"] = config.OCR_MODEL
+    return ocr_p.DocumentOCRPipeline(enable_vlm=enable_vlm, **options)
 
 
 from HedgeDoc.configs.app_config import config
@@ -60,5 +71,14 @@ def get_rag_pipeline() -> Any:
         embedding_config_path=rag_dir / "configs" / "embedding.yaml",
         retrieval_config_path=rag_dir / "configs" / "retrieval.yaml",
         llm_config_path=rag_dir / "configs" / "llm.yaml",
-        vector_store_dir=config.CHROMA_DIR
+        vector_store_dir=config.CHROMA_DIR,
+        embedding_provider=config.EMBEDDING_PROVIDER,
+        embedding_model=config.EMBEDDING_MODEL,
+        embedding_dimension=config.EMBEDDING_DIMENSION,
+        llm_provider=config.LLM_PROVIDER,
+        llm_model=config.LLM_MODEL,
+        ollama_base_url=config.OLLAMA_BASE_URL,
+        ollama_num_ctx=config.OLLAMA_NUM_CTX,
+        llm_temperature=config.LLM_TEMPERATURE,
+        collection_name=config.CHROMA_COLLECTION_NAME
     )

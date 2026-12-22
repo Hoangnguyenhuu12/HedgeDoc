@@ -11,10 +11,59 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 import pymupdf as fitz
 
+from HedgeDoc.configs.app_config import config
 from HedgeDoc.services.quality_gate_client import QualityGateClient
 from HedgeDoc.services.ocr_client import OCRClient
 from HedgeDoc.services.rag_client import RAGClient
 from HedgeDoc.agents.coordinator import MultiAgentCoordinator
+
+
+WORD_SUFFIXES = (".docx", ".doc")
+EXCEL_SUFFIXES = (".xlsx", ".xls")
+
+
+def _office_stats(file_path: Path) -> Dict[str, Any]:
+    """
+    Count the real content of a Word or Excel file for display.
+    Values that cannot be read are None, never a made-up number.
+    """
+    stats: Dict[str, Any] = {"char_count": None, "total_tables": None, "sheet_count": None}
+    try:
+        if file_path.suffix.lower() in WORD_SUFFIXES:
+            import docx
+            doc = docx.Document(str(file_path))
+            chars = sum(len(p.text.strip()) for p in doc.paragraphs)
+            for table in doc.tables:
+                for row in table.rows:
+                    # row.cells repeats merged cells, so count each underlying cell once
+                    chars += sum(len(c.text.strip()) for c in {id(c._tc): c for c in row.cells}.values())
+            stats.update(char_count=chars, total_tables=len(doc.tables))
+        elif file_path.suffix.lower() == ".xls":
+            import xlrd
+            book = xlrd.open_workbook(str(file_path))
+            chars = 0
+            for sheet in book.sheets():
+                for r in range(sheet.nrows):
+                    for v in sheet.row_values(r):
+                        # .xls stores every number as a float: count 1500, not 1500.0
+                        chars += len(str(int(v) if isinstance(v, float) and v.is_integer() else v).strip())
+            stats.update(char_count=chars, sheet_count=book.nsheets)
+        else:
+            import openpyxl
+            wb = openpyxl.load_workbook(file_path, data_only=True)
+            try:
+                chars = sum(
+                    len(str(v).strip())
+                    for ws in wb.worksheets
+                    for row in ws.iter_rows(values_only=True)
+                    for v in row if v is not None
+                )
+                stats.update(char_count=chars, sheet_count=len(wb.worksheets))
+            finally:
+                wb.close()
+    except Exception:
+        pass
+    return stats
 
 
 class DocumentPipelineOrchestrator:
@@ -52,21 +101,46 @@ class DocumentPipelineOrchestrator:
                 "file_name": file_path.name
             }
 
+        if file_path.suffix.lower() == ".pdf":
+            problem = None
+            try:
+                with fitz.open(file_path) as pdf:
+                    if pdf.needs_pass:
+                        problem = "File PDF này có mật khẩu. Bạn hãy lưu một bản không có mật khẩu rồi thêm lại."
+                    elif not len(pdf):
+                        problem = "File PDF này không có trang nào."
+            except Exception:
+                problem = "Không mở được file này. File có thể đã hỏng hoặc không phải PDF."
+            if problem:
+                return {"status": "error", "message": problem, "file_name": file_path.name}
+
         # ----------------------------------------------------------------------
         # STEP 1: AI DOCUMENT QUALITY GATE
         # ----------------------------------------------------------------------
         if progress_callback:
-            progress_callback("Đang kiểm định chất lượng tài liệu qua Quality Gate...", 0.2)
+            progress_callback("Đang kiểm tra tài liệu…", 0.2)
 
-        try:
-            assessment = self.quality_client.assess_document(file_path)
-        except Exception as exc:
+        is_office = file_path.suffix.lower() in WORD_SUFFIXES + EXCEL_SUFFIXES
+        if is_office:
+            # The Quality Gate scores scans; Word and Excel text is read directly, without OCR
             assessment = {
-                "overall_quality": 3.0,
-                "ocr_readiness": "medium",
-                "detected_issues": [f"Lỗi kiểm định: {str(exc)}"],
+                "status": "not_applicable",
+                "overall_quality": None,
+                "ocr_readiness": None,
+                "detected_issues": [],
                 "recommendation": "direct_to_ocr"
             }
+        else:
+            try:
+                assessment = self.quality_client.assess_document(file_path)
+            except Exception as exc:
+                assessment = {
+                    "status": "failed",
+                    "overall_quality": None,
+                    "ocr_readiness": None,
+                    "detected_issues": [f"Lỗi kiểm định: {str(exc)}"],
+                    "recommendation": "direct_to_ocr"
+                }
 
         recommendation = assessment.get("recommendation", "direct_to_ocr")
 
@@ -74,19 +148,25 @@ class DocumentPipelineOrchestrator:
         has_digital_text = False
         total_digital_chars = 0
         total_pages_count = 1
+        scanned_pages = 0
+        can_ocr = bool(config.ENABLE_OCR or config.OCR_TESSDATA_DIR or config.OCR_ENGINE_API_URL)
         if file_path.suffix.lower() == ".pdf":
             try:
                 chk_doc = fitz.open(file_path)
                 total_pages_count = len(chk_doc)
                 total_digital_chars = sum(len(chk_doc[i].get_text("text").strip()) for i in range(total_pages_count))
+                # Pages that are only a picture: direct text reading would silently skip them
+                scanned_pages = sum(
+                    1 for pg in chk_doc
+                    if len(pg.get_text("text").strip()) < config.OCR_MIN_CHAR_THRESHOLD and pg.get_images()
+                )
                 chk_doc.close()
                 if total_digital_chars >= 50:
                     has_digital_text = True
             except Exception:
                 pass
-        elif file_path.suffix.lower() in (".docx", ".doc", ".xlsx", ".xls"):
+        elif is_office:
             has_digital_text = True
-            total_digital_chars = 500
 
         # ----------------------------------------------------------------------
         # STEP 2: QUALITY ROUTING & EXTRACTION SELECTION
@@ -94,10 +174,10 @@ class DocumentPipelineOrchestrator:
         # Case A: Scanned document rejected by Quality Gate with no digital text
         if recommendation == "reject_and_request_reupload" and not has_digital_text:
             if progress_callback:
-                progress_callback("Tài liệu quét không đạt chất lượng tối thiểu và không có lớp văn bản số, bị từ chối.", 1.0)
+                progress_callback("Bản scan quá mờ.", 1.0)
             return {
                 "status": "rejected",
-                "message": "Tài liệu bị từ chối do chất lượng quét quá thấp (mờ/thiếu tương phản) và không chứa lớp văn bản kỹ thuật số.",
+                "message": "Bản scan này quá mờ hoặc quá nhạt để đọc. Bạn hãy chụp hoặc scan lại rõ hơn rồi thêm lại nhé.",
                 "file_name": file_path.name,
                 "quality_assessment": assessment,
                 "ocr_summary": None,
@@ -105,49 +185,83 @@ class DocumentPipelineOrchestrator:
             }
 
         # Case B: Document has native digital text (Direct digital chunking fallback)
-        if has_digital_text:
+        if has_digital_text and not (scanned_pages and can_ocr):
             if progress_callback:
-                progress_callback("Tài liệu dạng chữ kỹ thuật số, tự động phân đoạn văn bản nguyên bản trực tiếp...", 0.6)
+                progress_callback("Đang đọc nội dung…", 0.6)
             try:
                 rag_indexing = self.rag_client.index_document(file_path)
                 chunk_count = rag_indexing.get("chunk_count", 0) if isinstance(rag_indexing, dict) else 0
+                ocr_summary = {
+                    "total_pages": total_pages_count,
+                    "total_blocks": chunk_count,
+                    "total_tables": 0,
+                    "char_count": total_digital_chars,
+                    "backend_used": "Văn bản số (PyMuPDF)"
+                }
+                if is_office:
+                    stats = _office_stats(file_path)
+                    is_word = file_path.suffix.lower() in WORD_SUFFIXES
+                    # Word files store no page count, so show sections instead
+                    sections = rag_indexing.get("section_count") if isinstance(rag_indexing, dict) else None
+                    ocr_summary.update({
+                        "pages_label": "Số mục" if is_word else "Số trang tính",
+                        "total_pages": sections if is_word else stats["sheet_count"],
+                        "total_tables": stats["total_tables"],
+                        "char_count": stats["char_count"],
+                        "backend_used": "Word (đọc trực tiếp)" if is_word else "Excel (đọc trực tiếp)"
+                    })
                 if progress_callback:
-                    progress_callback("Hoàn tất nạp văn bản kỹ thuật số vào kho tri thức!", 1.0)
+                    progress_callback("Xong", 1.0)
                 return {
                     "status": "success",
                     "file_name": file_path.name,
                     "extraction_mode": "digital_text",
+                    "notice": (
+                        f"{scanned_pages} trang là ảnh scan nên chưa đọc được." if scanned_pages else None
+                    ),
                     "quality_assessment": assessment,
-                    "ocr_summary": {
-                        "total_pages": total_pages_count,
-                        "total_blocks": chunk_count,
-                        "total_tables": 0,
-                        "char_count": total_digital_chars,
-                        "backend_used": "Văn bản số (PyMuPDF)"
-                    },
+                    "ocr_summary": ocr_summary,
                     "rag_indexing": rag_indexing
                 }
             except Exception as exc:
                 return {
                     "status": "error",
-                    "message": f"Lỗi phân đoạn văn bản số: {str(exc)}",
+                    "message": "Không đọc được nội dung file này. File có thể đã hỏng hoặc sai định dạng.",
+                    "detail": str(exc),
                     "file_name": file_path.name,
                     "quality_assessment": assessment
                 }
 
         # Case C: Scanned document without digital text -> Route through OCR Engine
         if progress_callback:
-            msg = "Đang nhận dạng ký tự quang học qua OCR Engine..."
-            if recommendation == "enhance_before_ocr":
-                msg += " (Cần tăng cường chất lượng)"
-            progress_callback(msg, 0.5)
+            progress_callback("Đang nhận dạng chữ…", 0.5)
 
         try:
-            ocr_output = self.ocr_client.process_document(file_path)
+            def on_page(done: int, total: int, msg: str):
+                if progress_callback:
+                    progress_callback(msg, 0.5 + 0.3 * done / max(total, 1))
+
+            ocr_output = self.ocr_client.process_document(file_path, progress_callback=on_page)
         except Exception as exc:
             return {
                 "status": "error",
-                "message": f"Lỗi OCR Engine: {str(exc)}",
+                "message": "Không nhận dạng được chữ trong file này. File có thể đã hỏng.",
+                "detail": str(exc),
+                "file_name": file_path.name,
+                "quality_assessment": assessment
+            }
+
+        # A scan nobody could read must not be reported as indexed
+        if not any((p.get("text") or "").strip() for p in ocr_output.get("pages", [])):
+            errors = [e for e in ((p.get("metadata") or {}).get("error") for p in ocr_output.get("pages", [])) if e]
+            reason = (
+                f"Máy chủ OCR gặp lỗi: {errors[0][:150]}" if errors
+                else "OCR đã chạy nhưng không tìm thấy chữ." if can_ocr
+                else "Đây là bản scan hoặc ảnh, cần bật OCR (đặt OCR_TESSDATA_DIR trong .env)."
+            )
+            return {
+                "status": "error",
+                "message": f"Không đọc được chữ nào trong tài liệu nên chưa nạp. {reason}",
                 "file_name": file_path.name,
                 "quality_assessment": assessment
             }
@@ -156,7 +270,7 @@ class DocumentPipelineOrchestrator:
         # STEP 4: DOCUMENT RAG ENGINE INDEXING
         # ----------------------------------------------------------------------
         if progress_callback:
-            progress_callback("Đang phân đoạn và nạp dữ liệu vào kho RAG...", 0.8)
+            progress_callback("Đang ghi nhớ nội dung…", 0.8)
 
         try:
             rag_indexing = self.rag_client.index_ocr_output(
@@ -166,7 +280,8 @@ class DocumentPipelineOrchestrator:
         except Exception as exc:
             return {
                 "status": "error",
-                "message": f"Lỗi RAG Engine: {str(exc)}",
+                "message": "Không lưu được nội dung tài liệu. Bạn thử thêm lại nhé.",
+                "detail": str(exc),
                 "file_name": file_path.name,
                 "quality_assessment": assessment,
                 "ocr_summary": {
@@ -176,15 +291,20 @@ class DocumentPipelineOrchestrator:
             }
 
         if progress_callback:
-            progress_callback("Hoàn tất quy trình xử lý tài liệu!", 1.0)
+            progress_callback("Xong", 1.0)
 
         pages_list = ocr_output.get("pages", [])
         total_pages_ocr = ocr_output.get("total_pages", len(pages_list))
         total_tables = sum(len(p.get("tables", [])) for p in pages_list)
         total_layout = sum(len(p.get("layout_elements", [])) for p in pages_list)
         char_count = len(ocr_output.get("full_text", "")) or sum(len(p.get("text", "")) for p in pages_list)
-        has_scanned = any(p.get("is_scanned") for p in pages_list)
-        backend_used = "Lai (Digital + VLM OCR)" if has_scanned else "Văn bản số (PyMuPDF)"
+        n_scanned = sum(1 for p in pages_list if p.get("is_scanned"))
+        uses_tesseract = any((p.get("metadata") or {}).get("backend") == "tesseract" for p in pages_list)
+        if n_scanned:
+            engine = "Tesseract" if uses_tesseract else "VLM"
+            backend_used = f"OCR {engine}" if n_scanned == len(pages_list) else f"Văn bản số + OCR {engine} ({n_scanned} trang)"
+        else:
+            backend_used = "Văn bản số (PyMuPDF)"
 
         return {
             "status": "success",
@@ -195,6 +315,7 @@ class DocumentPipelineOrchestrator:
                 "total_blocks": total_layout or len(pages_list),
                 "total_tables": total_tables,
                 "char_count": char_count,
+                "scanned_pages": n_scanned,
                 "backend_used": backend_used
             },
             "rag_indexing": rag_indexing
@@ -232,7 +353,8 @@ class DocumentPipelineOrchestrator:
         self,
         query_text: str,
         top_k: int = 4,
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
+        doc_name: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Executes query retrieval and synthesis with real-time token streaming.
@@ -241,6 +363,7 @@ class DocumentPipelineOrchestrator:
             query=query_text,
             top_k=top_k,
             chat_history=chat_history,
+            doc_name=doc_name,
             indexed_docs=self.list_indexed_documents()
         )
 

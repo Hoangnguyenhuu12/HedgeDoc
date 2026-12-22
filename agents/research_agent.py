@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 from HedgeDoc.services.rag_client import RAGClient
-from .language_utils import clean_doc_title, extract_followup_suggestions
+from .language_utils import clean_doc_title
 
 
 RESEARCH_SYSTEM_PROMPT = """\
@@ -15,293 +15,93 @@ NGUYÊN TẮC BẮT BUỘC:
 5. PHẢN CHIẾU NGÔN NGỮ (LANGUAGE MIRRORING): Trả lời đúng theo ngôn ngữ người dùng hỏi (hỏi bằng tiếng Anh trả lời bằng tiếng Anh, hỏi bằng tiếng Việt trả lời bằng tiếng Việt).
 """
 
+# Room kept for the answer, and a cautious size for Vietnamese text (same figures as the RAG engine)
+ANSWER_TOKENS = 1024
+CHARS_PER_TOKEN = 2.5
+
 
 class ResearchAgent:
-    """Document research specialist executing deep hybrid retrieval and evidence synthesis."""
+    """Finds the passages that matter and has the language model answer from them."""
 
     def __init__(self, rag_client: Optional[RAGClient] = None):
         self.rag_client = rag_client or RAGClient()
 
     def retrieve_document_overview_context(self, doc_name: str, top_k: int = 6) -> List[Dict[str, Any]]:
-        """Retrieves early opening pages and representative thematic passages for a document."""
-        citations = []
-        seen_texts = set()
-        try:
-            pipeline = self.rag_client._get_local_pipeline()
-            coll = pipeline.vector_store.get_collection(pipeline.embedding_provider.dimension)
-
-            # 1. Opening pages (Pages 1-6)
-            res_early = coll.get(where={"file_name": doc_name}, limit=40, include=["metadatas", "documents"])
-            early_items = []
-            for i in range(len(res_early["ids"])):
-                meta = res_early["metadatas"][i]
-                p = meta.get("page_number", 1)
-                text = meta.get("parent_text") or res_early["documents"][i]
-                if p <= 6 and text not in seen_texts:
-                    seen_texts.add(text)
-                    early_items.append((p, meta, text))
-            early_items.sort(key=lambda x: x[0])
-
-            for p, meta, text in early_items[:4]:
-                citations.append({
-                    "source": doc_name,
-                    "page": p,
-                    "score": round(0.95 - (p * 0.02), 2),
-                    "text": text
-                })
-
-            # 2. Representative thematic chunks across the document
-            thematic_cits = pipeline.retriever.retrieve(
-                query="tổng quan giới thiệu thông điệp chính bài học tác phẩm",
-                top_k=top_k,
-                filter_doc_name=doc_name
-            )
-            for c in thematic_cits:
-                if c.text_snippet not in seen_texts:
-                    seen_texts.add(c.text_snippet)
-                    citations.append({
-                        "source": c.doc_name,
-                        "page": c.page_number,
-                        "score": c.score,
-                        "text": c.text_snippet
-                    })
-        except Exception:
-            pass
-
+        """Opening pages plus representative passages of one document."""
+        pipeline = self.rag_client._get_local_pipeline()
+        opening = pipeline.vector_store.get_document_sections(doc_name, pipeline.embedding_provider.dimension)
+        citations = [
+            {"source": doc_name, "page": s["page"], "location": s["location"], "score": 1.0, "text": s["text"]}
+            for s in opening if s["page"] <= 6
+        ][:4]
+        seen = {c["text"] for c in citations}
+        for c in pipeline.retriever.retrieve(
+            query="tổng quan giới thiệu nội dung chính kết luận",
+            top_k=top_k,
+            filter_doc_name=doc_name
+        ):
+            if c.text_snippet not in seen:
+                seen.add(c.text_snippet)
+                citations.append(self.rag_client.citation_to_dict(c))
         return citations[:8]
+
+    def _fit_context(self, doc_name: str, citations: List[Dict[str, Any]], lang: str) -> List[Dict[str, Any]]:
+        """Drop passages from the end until the prompt fits the model, which would otherwise cut it silently."""
+        window = self.rag_client._get_local_pipeline().llm_provider.context_tokens
+        if window:
+            budget = (window - min(ANSWER_TOKENS, window // 4)) * CHARS_PER_TOKEN - len(RESEARCH_SYSTEM_PROMPT)
+            while len(citations) > 1 and len(self._build_summary_prompt(doc_name, citations, lang)) > budget:
+                citations = citations[:-1]
+        return citations
 
     def _build_summary_prompt(self, doc_name: str, citations: List[Dict[str, Any]], lang: str = "vi") -> str:
         clean_title = clean_doc_title(doc_name)
-        context_parts = []
-        for c in citations:
-            p = c.get("page", 1)
-            context_parts.append(f"[Trang {p}]\n{c.get('text', '')}")
-        context_str = "\n\n---\n\n".join(context_parts) if context_parts else "Nội dung tài liệu."
+        context_str = "\n\n---\n\n".join(
+            f"[{c.get('location') or 'Trang ' + str(c.get('page', 1))}]\n{c.get('text', '')}" for c in citations
+        )
 
         if lang == "en":
             return (
                 f"DOCUMENT CONTEXT FOR \"{clean_title}\":\n\n{context_str}\n\n"
-                f"TASK: Provide a comprehensive, inspiring, and well-structured summary of \"{clean_title}\" based on the passages above:\n"
-                f"1. **Overview & Author**: Title, author, background, and general writing tone/style.\n"
-                f"2. **Core Sections & Main Lessons**: Highlight the major themes, anecdotes, and pivotal messages contained in the work.\n"
-                f"3. **Practical Value**: Who this book is for and the lasting takeaway.\n\n"
-                f"At the very end, provide 3 specific follow-up inquiry questions for the user:\n"
-                f"FOLLOW-UP INQUIRIES:\n"
-                f"- [Question 1]\n"
-                f"- [Question 2]\n"
-                f"- [Question 3]\n\n"
+                f"TASK: Summarize \"{clean_title}\" in ENGLISH, based only on the passages above:\n"
+                f"1. **What it is**: one or two sentences on the kind of document and its purpose.\n"
+                f"2. **Main points**: the most important points, with figures, dates and conditions where given.\n"
+                f"3. **Suggested questions**: three short questions that the passages answer, one per line, each starting with \"-\".\n\n"
                 f"SUMMARY:"
             )
 
         return (
             f"NGỮ CẢNH TRÍCH DẪN TỪ TÀI LIỆU \"{clean_title}\":\n\n{context_str}\n\n"
-            f"1. **Giới thiệu tổng quan**: Tên tác phẩm, tác giả, bối cảnh và văn phong chủ đạo.\n"
-            f"2. **Các chủ đề & Thông điệp cốt lõi**: Tóm lược các phần trọng tâm, câu chuyện tiêu biểu và bài học mà cuốn sách truyền tải.\n"
-            f"3. **Giá trị thực tiễn & Đối tượng hướng đến**: Độc giả nhận được giá trị gì từ cuốn sách này.\n\n"
-            f"Cuối cùng, hãy đưa ra 3 câu hỏi gợi ý cụ thể để người dùng có thể bấm hỏi sâu hơn:\n"
-            f"GỢI Ý TRA CỨU TIẾP:\n"
-            f"- [Câu hỏi 1]\n"
-            f"- [Câu hỏi 2]\n"
-            f"- [Câu hỏi 3]\n\n"
+            f"NHIỆM VỤ: Tóm tắt \"{clean_title}\", chỉ dựa vào các đoạn trích trên:\n"
+            f"1. **Đây là tài liệu gì**: một hoặc hai câu về loại tài liệu và mục đích.\n"
+            f"2. **Nội dung chính**: các ý quan trọng nhất, kèm số liệu, ngày tháng, điều kiện nếu có.\n"
+            f"3. **Gợi ý câu hỏi**: ba câu hỏi ngắn mà các đoạn trích trả lời được, mỗi câu một dòng, bắt đầu bằng dấu \"-\".\n\n"
             f"BÀI TÓM TẮT:"
         )
 
-    def _get_default_doc_suggestions(self, doc_name: str, lang: str = "vi") -> List[str]:
-        t = clean_doc_title(doc_name).lower()
-        if "tony" in t or "ca phe" in t:
-            if lang == "en":
-                return [
-                    "What advice does Tony give about learning English?",
-                    "Tony's thoughts on youth independence and career mindset",
-                    "Memorable stories from Part I: Tony's Stories"
-                ]
-            return [
-                "Tony khuyên người trẻ học ngoại ngữ như thế nào?",
-                "Quan điểm của Tony về tự lập và khởi nghiệp",
-                "Những câu chuyện nổi bật trong Phần I: Chuyện của Tony"
-            ]
-        elif "hoang tu be" in t or "prince" in t:
-            if lang == "en":
-                return [
-                    "The meaning of the Little Prince meeting the Fox",
-                    "Lessons about love, responsibility, and the Rose",
-                    "Which asteroid does the Little Prince come from?"
-                ]
-            return [
-                "Ý nghĩa cuộc gặp giữa Hoàng tử bé và Cáo",
-                "Bài học về tình yêu và trách nhiệm với Bông hồng",
-                "Hoàng tử bé đến từ tiểu hành tinh nào?"
-            ]
-        else:
-            clean = clean_doc_title(doc_name)
-            if lang == "en":
-                return [
-                    f"Summarize main chapters of {clean}",
-                    f"Key facts and figures in {clean}",
-                    f"What is the main conclusion of {clean}?"
-                ]
-            return [
-                f"Tóm tắt các điểm đáng chú ý trong {clean}",
-                f"Dữ liệu và căn cứ quan trọng trong {clean}",
-                f"Kết luận cốt lõi của tài liệu {clean}"
-            ]
-
-    def summarize_document(
-        self,
-        doc_name: str,
-        query: str,
-        lang: str = "vi"
-    ) -> Dict[str, Any]:
-        """Summarizes a specific document using high-fidelity overview extraction."""
-        citations = self.retrieve_document_overview_context(doc_name=doc_name)
+    def stream_summarize_document(self, doc_name: str, lang: str = "vi") -> Dict[str, Any]:
+        """Citations and token stream of a document summary; `stream` is None if nothing was found."""
+        citations = self._fit_context(doc_name, self.retrieve_document_overview_context(doc_name), lang)
         if not citations:
-            return {
-                "found": False,
-                "answer": "",
-                "citations": [],
-                "suggested_followups": []
-            }
-
-        prompt = self._build_summary_prompt(doc_name=doc_name, citations=citations, lang=lang)
-        pipeline = self.rag_client._get_local_pipeline()
-        answer = pipeline.llm_provider.generate(prompt=prompt, system_prompt=RESEARCH_SYSTEM_PROMPT)
-
-        followups = extract_followup_suggestions(answer)
-        if not followups:
-            followups = self._get_default_doc_suggestions(doc_name=doc_name, lang=lang)
-
-        return {
-            "found": True,
-            "answer": answer,
-            "citations": citations,
-            "suggested_followups": followups
-        }
-
-    def stream_summarize_document(
-        self,
-        doc_name: str,
-        query: str,
-        lang: str = "vi"
-    ) -> Dict[str, Any]:
-        """Streams summary of a specific document with opening-page evidence."""
-        citations = self.retrieve_document_overview_context(doc_name=doc_name)
-        if not citations:
-            return {
-                "found": False,
-                "citations": [],
-                "stream": None,
-                "suggested_followups": []
-            }
-
-        prompt = self._build_summary_prompt(doc_name=doc_name, citations=citations, lang=lang)
-        pipeline = self.rag_client._get_local_pipeline()
-        stream_gen = pipeline.llm_provider.stream(prompt=prompt, system_prompt=RESEARCH_SYSTEM_PROMPT)
-        followups = self._get_default_doc_suggestions(doc_name=doc_name, lang=lang)
-
-        return {
-            "found": True,
-            "citations": citations,
-            "stream": stream_gen,
-            "suggested_followups": followups
-        }
-
-    def research(
-        self,
-        query: str,
-        top_k: int = 4,
-        chat_history: Optional[List[Dict[str, str]]] = None
-    ) -> Dict[str, Any]:
-        """
-        Executes hybrid retrieval and generates evidence-grounded answer.
-        Returns:
-            Dict containing answer, citations, found (bool), suggested_followups, and metadata.
-        """
-        try:
-            res = self.rag_client.query(
-                query_text=query,
-                top_k=top_k,
-                chat_history=chat_history
-            )
-            raw_answer = res.get("answer", "").strip()
-            citations = res.get("citations", [])
-
-            # Check if RAG completely failed to find any relevant evidence
-            clean_ans = raw_answer.lower().strip()
-            is_empty_rejection = (
-                not citations
-                or raw_answer == "NOT_FOUND"
-                or (clean_ans.startswith("tài liệu hiện có không chứa thông tin") and len(clean_ans) < 120)
-                or (clean_ans.startswith("the available documents do not contain") and len(clean_ans) < 120)
-                or (clean_ans.startswith("the current document does not contain") and len(clean_ans) < 120)
-            )
-
-            if is_empty_rejection:
-                return {
-                    "found": False,
-                    "answer": "",
-                    "citations": citations,
-                    "suggested_followups": [],
-                    "raw_response": res
-                }
-
-            followups = extract_followup_suggestions(raw_answer)
-            return {
-                "found": True,
-                "answer": raw_answer,
-                "citations": citations,
-                "suggested_followups": followups,
-                "raw_response": res
-            }
-
-        except Exception as exc:
-            return {
-                "found": False,
-                "answer": "",
-                "citations": [],
-                "suggested_followups": [],
-                "error": str(exc)
-            }
+            return {"citations": [], "stream": None}
+        stream = self.rag_client._get_local_pipeline().llm_provider.stream(
+            prompt=self._build_summary_prompt(doc_name, citations, lang),
+            system_prompt=RESEARCH_SYSTEM_PROMPT
+        )
+        return {"citations": citations, "stream": stream}
 
     def stream_research(
         self,
         query: str,
         top_k: int = 4,
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
+        doc_name: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Executes hybrid retrieval and returns citations + token generator for streaming.
+        Citations and token stream for a question; `stream` is None if nothing was found.
+        Failures are raised, so that they are never reported as "not found".
         """
-        try:
-            citations, stream_gen = self.rag_client.stream_query(
-                query_text=query,
-                top_k=top_k,
-                chat_history=chat_history
-            )
-
-            if not citations:
-                return {
-                    "found": False,
-                    "citations": [],
-                    "stream": None,
-                    "suggested_followups": []
-                }
-
-            # Attempt to deduce default followups based on top citation doc
-            top_doc = citations[0].get("source", "") if citations else ""
-            default_followups = self._get_default_doc_suggestions(top_doc) if top_doc else []
-
-            return {
-                "found": True,
-                "citations": citations,
-                "stream": stream_gen,
-                "suggested_followups": default_followups
-            }
-        except Exception as exc:
-            return {
-                "found": False,
-                "citations": [],
-                "error": str(exc),
-                "stream": None,
-                "suggested_followups": []
-            }
-
+        citations, stream = self.rag_client.stream_query(
+            query_text=query, top_k=top_k, chat_history=chat_history, doc_name=doc_name
+        )
+        return {"citations": citations, "stream": stream if citations else None}

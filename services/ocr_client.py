@@ -4,7 +4,7 @@ Supports direct local Python module execution or remote HTTP REST service.
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 import requests
 
 from HedgeDoc.configs.app_config import config
@@ -22,14 +22,15 @@ class OCRClient:
 
     def _get_local_pipeline(self):
         if self._local_pipeline is None:
-            self._local_pipeline = get_ocr_pipeline(enable_vlm=False)
+            self._local_pipeline = get_ocr_pipeline(enable_vlm=config.ENABLE_OCR)
         return self._local_pipeline
 
     def process_document(
         self,
         file_path: Path,
         backend: str = "auto",
-        clean_bleed: bool = True
+        clean_bleed: bool = True,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None
     ) -> Dict[str, Any]:
         """
         Process document through OCR and return standardized OCROutput dictionary.
@@ -56,5 +57,5 @@ class OCRClient:
 
         # 2. Local direct execution mode
         pipeline = self._get_local_pipeline()
-        ocr_output = pipeline.process_document(file_path)
+        ocr_output = pipeline.process_document(file_path, progress_callback=progress_callback)
         return ocr_output.model_dump()

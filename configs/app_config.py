@@ -28,11 +28,9 @@ class AppConfig:
         # Paths encapsulated inside HedgeDoc
         self.DATA_DIR = HEDGEDOC_DIR / "data"
         self.RAW_DOCS_DIR = self.DATA_DIR / "raw_docs"
-        self.PROCESSED_DIR = self.DATA_DIR / "processed"
         self.CHROMA_DIR = self.DATA_DIR / "chroma_db"
 
         self.RAW_DOCS_DIR.mkdir(parents=True, exist_ok=True)
-        self.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
         self.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
 
         # Service endpoints (Optional remote REST service URLs)
@@ -40,11 +38,29 @@ class AppConfig:
         self.OCR_ENGINE_API_URL: Optional[str] = os.getenv("OCR_ENGINE_API_URL")
         self.RAG_ENGINE_API_URL: Optional[str] = os.getenv("RAG_ENGINE_API_URL")
 
-        # LLM & Embedding Settings
-        self.LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")
-        self.LLM_MODEL: str = os.getenv("LLM_MODEL", "qwen2.5:7b-instruct")
-        self.EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "ollama")
-        self.EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "bge-m3")
+        # LLM & Embedding Settings. Unset values fall back to the RAG engine's own YAML configs.
+        self.LLM_PROVIDER: Optional[str] = os.getenv("LLM_PROVIDER") or None
+        self.LLM_MODEL: Optional[str] = os.getenv("LLM_MODEL") or None
+        self.EMBEDDING_PROVIDER: Optional[str] = os.getenv("EMBEDDING_PROVIDER") or None
+        self.EMBEDDING_MODEL: Optional[str] = os.getenv("EMBEDDING_MODEL") or None
+        dimension = os.getenv("EMBEDDING_DIMENSION")
+        self.EMBEDDING_DIMENSION: Optional[int] = int(dimension) if dimension else None
+        self.OLLAMA_BASE_URL: Optional[str] = os.getenv("OLLAMA_BASE_URL") or None
+        num_ctx = os.getenv("OLLAMA_NUM_CTX")
+        self.OLLAMA_NUM_CTX: Optional[int] = int(num_ctx) if num_ctx else None
+        temperature = os.getenv("LLM_TEMPERATURE")
+        self.LLM_TEMPERATURE: Optional[float] = float(temperature) if temperature else None
+        self.CHROMA_COLLECTION_NAME: Optional[str] = os.getenv("CHROMA_COLLECTION_NAME") or None
+
+        # OCR of scans: page images are sent to this vision model server, so it is off unless enabled
+        self.OCR_BASE_URL: Optional[str] = os.getenv("OCR_BASE_URL") or None
+        self.ENABLE_OCR: bool = os.getenv("ENABLE_OCR", "false").lower() == "true" and bool(self.OCR_BASE_URL)
+        # Local OCR (Tesseract): a folder with <language>.traineddata files. Nothing leaves the machine.
+        self.OCR_TESSDATA_DIR: Optional[str] = os.getenv("OCR_TESSDATA_DIR") or None
+        self.OCR_LANGUAGE: str = os.getenv("OCR_LANGUAGE") or "vie"
+        self.OCR_MODEL: Optional[str] = os.getenv("OCR_MODEL") or None
+        self.OCR_WINDOW_SIZE: int = int(os.getenv("OCR_WINDOW_SIZE") or 3)
+        self.OCR_MIN_CHAR_THRESHOLD: int = int(os.getenv("OCR_MIN_CHAR_THRESHOLD") or 15)
 
         # Retrieval Settings
         self.TOP_K_RETRIEVAL: int = int(os.getenv("TOP_K_RETRIEVAL", "4"))

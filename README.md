@@ -11,10 +11,11 @@ Phân hệ ứng dụng tích hợp (Application Integration Layer) kết nối 
 
 ```text
 HedgeDoc/
-├── frontend/
-│   ├── app.py                     # Ứng dụng giao diện Streamlit chính
-│   ├── components.py              # Thẻ điểm chất lượng, xem cấu trúc OCR, suy luận, trích dẫn
-│   └── styles.css                 # Giao diện tùy biến trực quan
+├── frontend/                      # Mã nguồn giao diện: React, TypeScript, Tailwind, shadcn/ui, assistant-ui
+├── web/                           # Giao diện đã build từ frontend/ (không sửa trực tiếp)
+├── server/
+│   └── main.py                    # Máy chủ FastAPI: phục vụ web/ và API
+├── agents/                        # Hiểu câu hỏi, chọn cách trả lời
 ├── services/
 │   ├── __init__.py
 │   ├── engine_loader.py           # Nạp mô-đun độc lập trong không gian tên biệt lập
@@ -29,8 +30,11 @@ HedgeDoc/
 ├── tests/
 │   ├── __init__.py
 │   ├── test_services.py           # Kiểm thử tự động 3 bộ điều hợp dịch vụ
+│   ├── test_agents.py             # Kiểm thử hiểu câu hỏi và điều phối
+│   ├── test_server.py             # Kiểm thử API
 │   └── test_orchestrator.py       # Kiểm thử tự động toàn bộ luồng tích hợp
-├── run_app.py                     # Tệp khởi chạy nhanh ứng dụng
+├── run_app.py                     # Bật Ollama (nếu chưa chạy), bật máy chủ, mở trình duyệt
+├── Mo HedgeDoc.bat                # Bấm đúp để chạy trên Windows
 └── README.md
 ```
 
@@ -65,13 +69,20 @@ HedgeDoc/
 
 ## 3. Hướng dẫn khởi chạy
 
-### Chạy ứng dụng giao diện
+### Chạy ứng dụng
+Trên Windows, bấm đúp **Mo HedgeDoc.bat**. Hoặc:
 ```bash
-python HedgeDoc/run_app.py
+python HedgeDoc/run_app.py            # thêm --no-browser hoặc --port 8600 nếu cần
 ```
-Hoặc:
+
+Ứng dụng mở tại http://localhost:8501. Máy chủ không có đăng nhập nên chỉ nhận kết nối từ chính máy này.
+
+### Sửa giao diện
+Chỉ cần Node.js khi muốn sửa giao diện, không cần khi dùng ứng dụng:
 ```bash
-streamlit run HedgeDoc/frontend/app.py
+cd HedgeDoc/frontend
+npm install
+npm run build                         # ghi kết quả vào web/, sau đó tải lại trang
 ```
 
 ### Chạy kiểm thử tự động

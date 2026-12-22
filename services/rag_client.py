@@ -25,6 +25,16 @@ class RAGClient:
             self._local_pipeline = get_rag_pipeline()
         return self._local_pipeline
 
+    def get_active_models(self) -> Dict[str, str]:
+        """
+        Names of the models the RAG engine really uses, for display.
+        """
+        pipeline = self._get_local_pipeline()
+        return {
+            "llm": pipeline.llm_provider.model_name,
+            "embedding": pipeline.embedding_provider.model_name
+        }
+
     def index_document(self, file_path: Path) -> Dict[str, Any]:
         """
         Index a native document directly into RAG vector store.
@@ -49,30 +59,39 @@ class RAGClient:
         return {
             "status": "success",
             "file_name": file_path.name,
-            "chunk_count": chunk_count
+            "chunk_count": chunk_count,
+            "section_count": doc.total_pages
         }
 
     def list_indexed_documents(self) -> List[Dict[str, Any]]:
         """
         List all documents currently persisted in the RAG vector store.
+        A failure is raised: an unreadable store must not look like an empty one.
         """
-        try:
-            pipeline = self._get_local_pipeline()
-            dim = pipeline.embedding_provider.dimension
-            return pipeline.vector_store.list_indexed_documents(dim)
-        except Exception:
-            return []
+        return self._get_local_pipeline().list_documents()
+
+    def get_document_sections(self, file_name: str) -> List[Dict[str, Any]]:
+        """
+        Text of one document as it was read, in order.
+        """
+        pipeline = self._get_local_pipeline()
+        return pipeline.vector_store.get_document_sections(file_name, pipeline.embedding_provider.dimension)
+
+    @staticmethod
+    def citation_to_dict(c: Any) -> Dict[str, Any]:
+        return {
+            "source": c.doc_name,
+            "page": c.page_number,
+            "location": c.location_label,
+            "score": c.score,
+            "text": c.text_snippet
+        }
 
     def delete_document(self, file_name: str) -> bool:
         """
         Delete a document and all its chunks from the RAG vector store.
         """
-        try:
-            pipeline = self._get_local_pipeline()
-            dim = pipeline.embedding_provider.dimension
-            return pipeline.vector_store.delete_document(file_name, dim)
-        except Exception:
-            return False
+        return self._get_local_pipeline().delete_document(file_name)
 
     def clear_all_documents(self) -> bool:
         """
@@ -142,14 +161,7 @@ class RAGClient:
         )
         res = pipeline.query(req)
 
-        citations_list = []
-        for c in res.citations:
-            citations_list.append({
-                "source": c.doc_name,
-                "page": c.page_number,
-                "score": c.score,
-                "text": c.text_snippet
-            })
+        citations_list = [self.citation_to_dict(c) for c in res.citations]
 
         return {
             "answer": res.answer,
@@ -163,7 +175,8 @@ class RAGClient:
         self,
         query_text: str,
         top_k: int = 4,
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
+        doc_name: Optional[str] = None
     ) -> Tuple[List[Dict[str, Any]], Any]:
         """
         Executes hybrid retrieval and streams response tokens in real-time.
@@ -176,20 +189,13 @@ class RAGClient:
         req = rag_contracts.RAGQueryRequest(
             query=query_text,
             top_k=top_k,
+            filter_doc_name=doc_name,
             conversation_history=chat_history or []
         )
 
         stream_gen = pipeline.stream_query(req)
         # First yielded element is always List[Citation]
-        raw_citations = next(stream_gen)
-        citations_list = []
-        for c in raw_citations:
-            citations_list.append({
-                "source": c.doc_name,
-                "page": c.page_number,
-                "score": c.score,
-                "text": c.text_snippet
-            })
+        citations_list = [self.citation_to_dict(c) for c in next(stream_gen)]
 
         return citations_list, stream_gen
 

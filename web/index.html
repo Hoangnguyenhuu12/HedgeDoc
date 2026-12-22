@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <title>HedgeDoc: hỏi đáp tài liệu</title>
+    <meta name="description" content="Hỏi đáp trên tài liệu của bạn, có chỉ rõ trang gốc." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/be-vietnam-pro-vietnamese-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/be-vietnam-pro-latin-400.woff2" as="font" type="font/woff2" crossorigin />
+    <script>
+      // Before the first paint, so that the page does not flash in the wrong theme
+      const saved = localStorage.getItem("hedgedoc.theme");
+      const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.classList.toggle("dark", dark);
+    </script>
+    <script type="module" crossorigin src="/assets/index-B55Guh82.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BcifHxf6.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
