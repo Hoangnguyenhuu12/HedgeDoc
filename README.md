@@ -74,7 +74,7 @@ HedgeDoc/
 ```bash
 cd HedgeDoc
 python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pip install -r requirements.txt -r ../document-quality-gate/requirements.txt -r ../document-ocr-engine/requirements.txt -r ../document-rag-engine/requirements.txt
 copy .env.example .env                # rồi chọn mô hình trong .env
 ```
 
