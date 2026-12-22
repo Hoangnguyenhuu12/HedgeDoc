@@ -1,9 +1,10 @@
 import {
   AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { ArrowDownIcon, FilePlusIcon, SparklesIcon } from "lucide-react";
+import { ArrowDownIcon, FilePlusIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { DocIcon } from "@/components/doc-icon";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/xevrion-loader-set";
 import { ask, askAgain, checkStatus, currentConversation, loadDocuments, stop, useStore, type Message } from "@/lib/store";
@@ -93,6 +94,7 @@ export function Thread({ onAddFiles }: { onAddFiles: () => void }) {
 function Welcome({ composer, onAddFiles }: { composer: ReactNode; onAddFiles: () => void }) {
   const documents = useStore((s) => s.documents);
   const local = useStore((s) => s.local);
+  const newest = documents?.at(-1);
   if (documents && !documents.length)
     return (
       <>
@@ -121,18 +123,20 @@ function Welcome({ composer, onAddFiles }: { composer: ReactNode; onAddFiles: ()
         <p className="text-pretty text-muted-foreground">Mỗi câu trả lời đều kèm nguồn để bạn mở trang gốc và kiểm tra.</p>
       </div>
       {composer}
-      <div className="flex min-h-10 flex-wrap justify-center gap-2">
-        {documents?.slice(-3).reverse().map((d) => (
-          <Button
-            key={d.name}
-            variant="outline"
-            className="h-10 max-w-full animate-in-up rounded-full px-4 font-normal shadow-none"
-            onClick={() => void ask(`Tóm tắt ${d.title}`, d.name)}
+      {/* The height is kept free, so that nothing moves when the list of documents arrives */}
+      <div className="-mt-2 min-h-10 px-2">
+        {newest && (
+          <button
+            type="button"
+            title={newest.name}
+            onClick={() => void ask(`Tóm tắt ${newest.title}`, newest.name)}
+            className="flex min-h-10 max-w-full animate-in-up items-center gap-1 rounded-full pr-3 text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <SparklesIcon className="text-muted-foreground" />
-            <span className="truncate">Tóm tắt {d.title}</span>
-          </Button>
-        ))}
+            {/* As wide as the button above it, so that the texts line up */}
+            <span className="grid w-9 shrink-0 place-items-center"><DocIcon kind={newest.kind} className="size-4" /></span>
+            <span className="truncate px-1">Tóm tắt {newest.title}</span>
+          </button>
+        )}
       </div>
     </>
   );
