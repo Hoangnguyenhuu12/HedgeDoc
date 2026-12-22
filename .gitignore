@@ -19,6 +19,9 @@ htmlcov/
 
 # Application data
 data/chroma_db/
+# Accounts and the documents of other people: never publish
+data/accounts.db*
+data/users/
 
 # Frontend
 frontend/node_modules/

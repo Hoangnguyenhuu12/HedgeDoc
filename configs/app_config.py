@@ -29,6 +29,8 @@ class AppConfig:
         self.DATA_DIR = HEDGEDOC_DIR / "data"
         self.RAW_DOCS_DIR = self.DATA_DIR / "raw_docs"
         self.CHROMA_DIR = self.DATA_DIR / "chroma_db"
+        self.ACCOUNTS_DB = self.DATA_DIR / "accounts.db"
+        self.USERS_DIR = self.DATA_DIR / "users"  # one folder of documents per invited person
 
         self.RAW_DOCS_DIR.mkdir(parents=True, exist_ok=True)
         self.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,15 @@ class AppConfig:
         self.QUALITY_GATE_API_URL: Optional[str] = os.getenv("QUALITY_GATE_API_URL")
         self.OCR_ENGINE_API_URL: Optional[str] = os.getenv("OCR_ENGINE_API_URL")
         self.RAG_ENGINE_API_URL: Optional[str] = os.getenv("RAG_ENGINE_API_URL")
+
+        # Use over the network: the HTTPS addresses of a tunnel to this computer, and limits per invited person
+        self.PUBLIC_HOSTS = {
+            h.strip().lower().removeprefix("https://").rstrip("/")
+            for h in os.getenv("HEDGEDOC_PUBLIC_HOST", "").split(",") if h.strip()
+        }
+        self.DAILY_QUESTIONS: int = int(os.getenv("DAILY_QUESTIONS") or 100)
+        self.DAILY_UPLOADS: int = int(os.getenv("DAILY_UPLOADS") or 20)
+        self.USER_STORAGE_MB: int = int(os.getenv("USER_STORAGE_MB") or 500)
 
         # LLM & Embedding Settings. Unset values fall back to the RAG engine's own YAML configs.
         self.LLM_PROVIDER: Optional[str] = os.getenv("LLM_PROVIDER") or None

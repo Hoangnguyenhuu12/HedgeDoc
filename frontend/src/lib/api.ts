@@ -20,7 +20,14 @@ export type ChatEvent =
   | { type: "done"; sources: Source[]; followups: string[] }
   | { type: "error"; text: string };
 
-const OFFLINE = "HedgeDoc đã tắt. Hãy mở lại HedgeDoc rồi thử lại.";
+export type User = { id: string; /** Empty while HedgeDoc has no accounts */ name: string; owner: boolean; must_change: boolean };
+
+const OFFLINE = ["localhost", "127.0.0.1"].includes(location.hostname)
+  ? "HedgeDoc đã tắt. Hãy mở lại HedgeDoc rồi thử lại."
+  : "Không kết nối được. Máy chạy HedgeDoc có thể đang tắt.";
+
+/** What to do when the server no longer knows this session; set by the store. */
+export const session = { onEnd: () => {} };
 
 export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -34,6 +41,7 @@ export async function api(path: string, options?: RequestInit): Promise<Response
     throw isAbort(error) ? error : new Error(OFFLINE);
   }
   if (!response.ok) {
+    if (response.status === 401) session.onEnd();
     const { detail } = await response.json().catch(() => ({ detail: null }));
     throw new Error(typeof detail === "string" ? detail : "Có lỗi khi xử lý. Bạn thử lại nhé.");
   }

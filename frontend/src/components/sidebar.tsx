@@ -1,5 +1,6 @@
 import { MoonIcon, PanelLeftCloseIcon, PlusIcon, SearchIcon, SquarePenIcon, SunIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { AccountMenu } from "@/components/account";
 import { DocIcon } from "@/components/doc-icon";
 import { LogoMark } from "@/components/logo";
 import { Tip } from "@/components/tip";
@@ -45,6 +46,7 @@ export function Sidebar({ onAddFiles, onCollapse, onNavigate }: Props) {
       </div>
       <div className="shrink-0 border-t p-2.5">
         <ThemeButton />
+        <AccountMenu className={row} />
       </div>
     </div>
   );

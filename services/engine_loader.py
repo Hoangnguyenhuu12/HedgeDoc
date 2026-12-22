@@ -7,7 +7,7 @@ to prevent collision between their internal `src/` modules.
 from pathlib import Path
 import importlib.util
 import sys
-from typing import Any
+from typing import Any, Optional
 
 from HedgeDoc.configs.app_config import WORKSPACE_ROOT
 
@@ -61,8 +61,8 @@ def get_ocr_pipeline(enable_vlm: bool = False) -> Any:
 from HedgeDoc.configs.app_config import config
 
 
-def get_rag_pipeline() -> Any:
-    """Returns an instance of DocumentRAGPipeline from document-rag-engine."""
+def get_rag_pipeline(store_dir: Optional[Path] = None) -> Any:
+    """Returns an instance of DocumentRAGPipeline from document-rag-engine, with its index in store_dir."""
     pkg_dir = WORKSPACE_ROOT / "document-rag-engine" / "src"
     _load_package("doc_rag_pkg", pkg_dir)
     import doc_rag_pkg.pipeline.rag_pipeline as rag_p
@@ -71,7 +71,7 @@ def get_rag_pipeline() -> Any:
         embedding_config_path=rag_dir / "configs" / "embedding.yaml",
         retrieval_config_path=rag_dir / "configs" / "retrieval.yaml",
         llm_config_path=rag_dir / "configs" / "llm.yaml",
-        vector_store_dir=config.CHROMA_DIR,
+        vector_store_dir=store_dir or config.CHROMA_DIR,
         embedding_provider=config.EMBEDDING_PROVIDER,
         embedding_model=config.EMBEDDING_MODEL,
         embedding_dimension=config.EMBEDDING_DIMENSION,

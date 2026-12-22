@@ -7,20 +7,19 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useStore } from "@/lib/store";
+import { storageKey, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
-const DRAFT = "hedgedoc.draft";
 
 /** Keeps the unsent question across a reload. Mounted once, as the composer itself moves when a chat starts. */
 export function DraftKeeper() {
   const aui = useAui();
   const text = useAuiState((s) => s.composer.text);
-  const [draft] = useState(() => localStorage.getItem(DRAFT));
+  const [draft] = useState(() => localStorage.getItem(storageKey("draft")));
   useEffect(() => {
     if (draft) aui.composer().setText(draft);
   }, [aui, draft]);
-  useEffect(() => localStorage.setItem(DRAFT, text), [text]);
+  useEffect(() => localStorage.setItem(storageKey("draft"), text), [text]);
   return null;
 }
 

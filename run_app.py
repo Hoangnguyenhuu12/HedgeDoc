@@ -64,12 +64,18 @@ def main() -> None:
         return
 
     start_ollama()
-    from HedgeDoc.server.main import app, get_orchestrator
-    threading.Thread(target=get_orchestrator, daemon=True).start()  # so the first page opens faster
+    from HedgeDoc.server.main import LOCAL_USER, app, get_accounts, get_space
+    if config.PUBLIC_HOSTS and not get_accounts().exist():
+        print("Chưa có tài khoản nào nên HedgeDoc chưa nhận người khác. Hãy mở: Quan ly tai khoan.bat")
+    threading.Thread(target=get_space, args=[LOCAL_USER], daemon=True).start()  # so the first page opens faster
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [address]).start()
     print(f"HedgeDoc: {address}  (đóng cửa sổ này để tắt)")
-    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    # Only this computer can connect. A tunnel on it says who the visitor is and whether they use HTTPS.
+    uvicorn.run(
+        app, host="127.0.0.1", port=args.port, log_level="warning",
+        proxy_headers=True, forwarded_allow_ips="127.0.0.1", server_header=False, limit_concurrency=100
+    )
 
 
 if __name__ == "__main__":

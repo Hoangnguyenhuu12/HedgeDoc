@@ -14,7 +14,8 @@ HedgeDoc/
 ├── frontend/                      # Mã nguồn giao diện: React, TypeScript, Tailwind, shadcn/ui, assistant-ui
 ├── web/                           # Giao diện đã build từ frontend/ (không sửa trực tiếp)
 ├── server/
-│   └── main.py                    # Máy chủ FastAPI: phục vụ web/ và API
+│   ├── main.py                    # Máy chủ FastAPI: phục vụ web/ và API
+│   └── accounts.py                # Tài khoản, phiên đăng nhập, giới hạn sử dụng
 ├── agents/                        # Hiểu câu hỏi, chọn cách trả lời
 ├── services/
 │   ├── __init__.py
@@ -32,9 +33,12 @@ HedgeDoc/
 │   ├── test_services.py           # Kiểm thử tự động 3 bộ điều hợp dịch vụ
 │   ├── test_agents.py             # Kiểm thử hiểu câu hỏi và điều phối
 │   ├── test_server.py             # Kiểm thử API
+│   ├── test_access.py             # Kiểm thử đăng nhập, tách dữ liệu và chống xâm nhập
 │   └── test_orchestrator.py       # Kiểm thử tự động toàn bộ luồng tích hợp
 ├── run_app.py                     # Bật Ollama (nếu chưa chạy), bật máy chủ, mở trình duyệt
 ├── Mo HedgeDoc.bat                # Bấm đúp để chạy trên Windows
+├── manage_accounts.py             # Thêm, khóa tài khoản, đặt lại mật khẩu
+├── Quan ly tai khoan.bat          # Bấm đúp để quản lý tài khoản
 └── README.md
 ```
 
@@ -84,7 +88,28 @@ Trên Windows, bấm đúp **Mo HedgeDoc.bat**. Hoặc:
 python HedgeDoc/run_app.py            # thêm --no-browser hoặc --port 8600 nếu cần
 ```
 
-Ứng dụng mở tại http://localhost:8501. Máy chủ không có đăng nhập nên chỉ nhận kết nối từ chính máy này.
+Ứng dụng mở tại http://localhost:8501. Máy chủ chỉ nhận kết nối từ chính máy này.
+
+### Cho người khác dùng qua mạng
+Mô hình vẫn chạy trên máy này; người khác chỉ cần trình duyệt và tài khoản do bạn cấp.
+1. Bấm đúp **Quan ly tai khoan.bat**. Tài khoản đầu tiên là của chủ máy và giữ các tài liệu đang có. Sau đó chọn "Thêm người dùng" cho từng người.
+2. Mở đường hầm HTTPS tới máy này. Với [Tailscale](https://tailscale.com/docs/features/tailscale-serve), chỉ người được mời mới vào được địa chỉ:
+   ```bash
+   tailscale serve 8501
+   ```
+3. Ghi địa chỉ đó vào `.env` (không có `https://`), rồi mở lại HedgeDoc:
+   ```bash
+   HEDGEDOC_PUBLIC_HOST=ten-may.ten-mang.ts.net
+   ```
+
+Không mở cổng 8501 hoặc cổng 11434 của Ollama trên bộ định tuyến: cả hai không mã hóa đường truyền.
+
+Các lớp bảo vệ:
+- Không có trang đăng ký. Mật khẩu lưu dạng băm scrypt, phiên đăng nhập lưu dạng băm SHA-256 và hết hạn sau 7 ngày không dùng.
+- Đoán sai 5 lần thì phải đợi 15 phút. Người dùng mới phải đổi mật khẩu tạm.
+- Mỗi người có kho tài liệu riêng (`data/users/`), không tìm thấy tài liệu của nhau. Chủ máy vẫn mở được các thư mục này trên ổ đĩa.
+- Từ máy khác chỉ nhận HTTPS và đúng địa chỉ trong `HEDGEDOC_PUBLIC_HOST`.
+- Giới hạn mỗi ngày cho từng người: `DAILY_QUESTIONS`, `DAILY_UPLOADS`, `USER_STORAGE_MB` trong `.env`.
 
 ### Sửa giao diện
 Chỉ cần Node.js khi muốn sửa giao diện, không cần khi dùng ứng dụng:

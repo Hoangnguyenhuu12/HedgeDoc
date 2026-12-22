@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { create } from "zustand";
-import { api, docUrl, events, isAbort, messageOf, postJson } from "./api";
-import type { ChatEvent, Doc, IngestEvent, Source } from "./api";
+import { api, docUrl, events, isAbort, messageOf, postJson, session } from "./api";
+import type { ChatEvent, Doc, IngestEvent, Source, User } from "./api";
 
 export type Message = {
   id: string;
@@ -25,6 +25,8 @@ export type Upload = { id: string; file: File; state: "waiting" | "active" | "fi
 export type Panel = { doc: Doc; source?: Source };
 
 type State = {
+  /** undefined until the server has answered, null when signed out */
+  user: User | null | undefined;
   conversations: Conversation[];
   /** null while a new conversation has no question yet */
   currentId: string | null;
@@ -36,18 +38,23 @@ type State = {
   local: boolean;
 };
 
-const KEY = "hedgedoc.conversations";
+const SESSION = "hedgedoc.session";
+/** People who share a browser each have their own history. The owner keeps the names used before accounts. */
+export const storageKey = (what: "conversations" | "draft") => {
+  const user = get().user;
+  return user && !user.owner ? `hedgedoc.${what}.${user.id}` : `hedgedoc.${what}`;
+};
 const INTERRUPTED = "Câu trả lời bị ngắt giữa chừng.";
 const newId = () => crypto.randomUUID();
 const titleOf = (question: string) => question.replace(/\s+/g, " ").trim().slice(0, 80);
 
 function loadConversations(): Conversation[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Conversation[] | null;
+    const saved = JSON.parse(localStorage.getItem(storageKey("conversations")) ?? "null") as Conversation[] | null;
     let list = saved ?? [];
     // The interface before this one kept a single conversation
     const old = JSON.parse(localStorage.getItem("hedgedoc.messages") ?? "null") as (Message & { scope?: string })[] | null;
-    if (!saved && old?.length) {
+    if (!saved && old?.length && get().user?.owner) {
       const messages = old.map((m) => ({ ...m, id: newId(), state: m.state ?? "done", scopeTitle: m.scope }));
       list = [{ id: newId(), title: titleOf(old[0].content), updated: Date.now(), messages }];
     }
@@ -60,7 +67,8 @@ function loadConversations(): Conversation[] {
 }
 
 export const useStore = create<State>(() => ({
-  conversations: loadConversations(),
+  user: undefined,
+  conversations: [],
   currentId: null,
   documents: null,
   uploads: [],
@@ -73,6 +81,8 @@ export const useStore = create<State>(() => ({
 const { getState: get, setState: set } = useStore;
 
 function save() {
+  if (!get().user) return;
+  const KEY = storageKey("conversations");
   let list = get().conversations.slice(0, 50);
   while (list.length) {
     try {
@@ -85,6 +95,44 @@ function save() {
   }
   localStorage.removeItem(KEY);
 }
+
+// ------------------------------------------------------------- account
+/** Finds out who is signed in and opens their documents and history. */
+export async function start() {
+  try {
+    const { user }: { user: User | null } = await (await api("/api/me")).json();
+    set({ user, problem: null });
+    if (!user || user.must_change) return;
+    set({ conversations: loadConversations() });
+    void checkStatus();
+    void loadDocuments();
+  } catch (error) {
+    set({ problem: messageOf(error) });
+  }
+}
+
+export async function signIn(name: string, password: string) {
+  await postJson("/api/login", { name, password });
+  localStorage.setItem(SESSION, String(Date.now()));
+  await start();
+}
+
+export async function signOut() {
+  await postJson("/api/logout", {});
+  localStorage.setItem(SESSION, String(Date.now()));
+  location.reload(); // leaves nothing of this account in memory
+}
+
+export async function changePassword(current: string, next: string) {
+  const first = get().user?.must_change;
+  await postJson("/api/password", { current, new: next });
+  if (first) await start();
+}
+
+// The session ran out or was ended elsewhere
+session.onEnd = () => {
+  if (get().user) location.reload();
+};
 
 // -------------------------------------------------------------- status
 export async function checkStatus(): Promise<boolean> {
@@ -203,7 +251,8 @@ export function removeConversation(id: string) {
 
 // Another tab saved its conversations: take them over, or this tab would overwrite them with its older list
 addEventListener("storage", (e) => {
-  if (e.key === KEY && !running.size) set({ conversations: loadConversations() });
+  if (e.key === SESSION) location.reload(); // signed in or out in another tab
+  else if (get().user && e.key === storageKey("conversations") && !running.size) set({ conversations: loadConversations() });
 });
 
 export function stop() {

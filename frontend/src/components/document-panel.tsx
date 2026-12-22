@@ -45,6 +45,7 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
 
 function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
   const [removing, setRemoving] = useState(false);
+  const owner = useStore((s) => s.user?.owner);
   const remove = async () => {
     setRemoving(true);
     try {
@@ -92,7 +93,7 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
               <AlertDialogTitle>Xóa {doc.title}?</AlertDialogTitle>
               <AlertDialogDescription>
                 HedgeDoc sẽ không trả lời từ tài liệu này nữa.
-                {doc.has_original && " File gốc vẫn còn trong thư mục data/raw_docs."}
+                {doc.has_original && (owner ? " File gốc vẫn còn trong thư mục data/raw_docs." : " File gốc trên máy chủ cũng bị xóa.")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

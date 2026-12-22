@@ -3,6 +3,7 @@ Client adapter for Document RAG Engine.
 Supports direct local Python module execution or remote HTTP REST service.
 """
 
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import requests
@@ -16,14 +17,18 @@ class RAGClient:
     Client for interacting with Document RAG Engine.
     """
 
-    def __init__(self, api_url: Optional[str] = None):
-        self.api_url = api_url or config.RAG_ENGINE_API_URL
+    def __init__(self, api_url: Optional[str] = None, store_dir: Optional[Path] = None):
+        # A store of its own is always read directly: a remote engine would mix everyone's documents
+        self.api_url = None if store_dir else api_url or config.RAG_ENGINE_API_URL
+        self.store_dir = store_dir
         self._local_pipeline = None
+        self._create_lock = threading.Lock()
 
     def _get_local_pipeline(self):
-        if self._local_pipeline is None:
-            self._local_pipeline = get_rag_pipeline()
-        return self._local_pipeline
+        with self._create_lock:
+            if self._local_pipeline is None:
+                self._local_pipeline = get_rag_pipeline(self.store_dir)
+            return self._local_pipeline
 
     def get_active_models(self) -> Dict[str, str]:
         """

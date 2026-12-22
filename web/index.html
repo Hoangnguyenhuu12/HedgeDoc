@@ -9,14 +9,9 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/be-vietnam-pro-vietnamese-400.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/be-vietnam-pro-latin-400.woff2" as="font" type="font/woff2" crossorigin />
-    <script>
-      // Before the first paint, so that the page does not flash in the wrong theme
-      const saved = localStorage.getItem("hedgedoc.theme");
-      const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-      document.documentElement.classList.toggle("dark", dark);
-    </script>
-    <script type="module" crossorigin src="/assets/index-BXkWSHdX.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-B943xsOZ.css">
+    <script src="/theme.js"></script>
+    <script type="module" crossorigin src="/assets/index-CrnPSkkE.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DupOyKA5.css">
   </head>
   <body>
     <div id="root"></div>

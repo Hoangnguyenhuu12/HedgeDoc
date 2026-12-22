@@ -1,6 +1,8 @@
 """Tests of the web API, with a stand-in for the document pipeline."""
 
+import io
 import json
+import zipfile
 
 import httpx
 import pymupdf
@@ -39,9 +41,10 @@ class FakePipeline:
 @pytest.fixture
 def pipeline(monkeypatch, tmp_path):
     fake = FakePipeline()
-    monkeypatch.setattr(main, "_orchestrator", fake)
+    monkeypatch.setattr(main, "_accounts", None)
+    monkeypatch.setattr(config, "ACCOUNTS_DB", tmp_path / "db" / "accounts.db")
+    monkeypatch.setattr(main, "_spaces", {"owner": main.Space(main.LOCAL_USER, tmp_path, fake)})
     monkeypatch.setattr(main, "models_problem", lambda: None)
-    monkeypatch.setattr(config, "RAW_DOCS_DIR", tmp_path)
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((72, 72), "Annual leave is 12 days per year")
         pdf.save(tmp_path / "quy che.pdf")
@@ -55,20 +58,30 @@ def events(response):
     return [json.loads(line) for line in response.text.splitlines()]
 
 
+def docx(text=b"data"):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", text)
+    return out.getvalue()
+
+
 def test_add_document_reports_progress_and_keeps_the_original(pipeline, tmp_path):
-    got = events(client.post("/api/documents", files={"file": ("../../moi.docx", b"data")}))
+    got = events(client.post("/api/documents", files={"file": ("../../moi.docx", docx())}))
     assert [e["type"] for e in got] == ["progress", "done"]
-    assert (tmp_path / "moi.docx").read_bytes() == b"data"
+    assert (tmp_path / "moi.docx").is_file()
 
 
 def test_failed_document_leaves_nothing_behind(pipeline, tmp_path):
     pipeline.outcome = {"status": "error", "message": "File hỏng."}
-    got = events(client.post("/api/documents", files={"file": ("hong.pdf", b"x")}))
+    got = events(client.post("/api/documents", files={"file": ("hong.pdf", b"%PDF-1.4")}))
     assert got[-1] == {"type": "error", "text": "File hỏng."}
     assert not (tmp_path / "hong.pdf").exists()
 
 
-@pytest.mark.parametrize("name, data, code", [("a.exe", b"x", 415), ("a.doc", b"x", 415), ("a.pdf", b"", 400)])
+@pytest.mark.parametrize("name, data, code", [("a.exe", b"x", 415), ("a.doc", b"x", 415), ("a.pdf", b"", 400),
+    ("a.pdf", b"MZ program", 400), ("a.docx", b"PK broken", 400), ("a.pdf:b.pdf", b"%PDF-1.4", 400),
+    ("con.pdf", b"%PDF-1.4", 400),
+])
 def test_unusable_files_are_refused(pipeline, name, data, code):
     assert client.post("/api/documents", files={"file": (name, data)}).status_code == code
 

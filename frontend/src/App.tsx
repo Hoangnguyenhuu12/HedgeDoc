@@ -1,5 +1,6 @@
 import { FilePlusIcon, PanelLeftOpenIcon, SquarePenIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FirstPassword, SignIn } from "@/components/account";
 import { ChatRuntime, Thread } from "@/components/chat/thread";
 import { DocumentPanel } from "@/components/document-panel";
 import { Sidebar } from "@/components/sidebar";
@@ -9,12 +10,26 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { addFiles, checkStatus, currentConversation, loadDocuments, openConversation, useStore } from "@/lib/store";
+import { addFiles, currentConversation, openConversation, start, useStore } from "@/lib/store";
 
 const ACCEPTED = ".pdf,.docx,.xlsx,.xls,.png,.jpg,.jpeg";
 const closePanel = () => useStore.setState({ panel: null });
 
 export default function App() {
+  const user = useStore((s) => s.user);
+  const problem = useStore((s) => s.problem);
+  useEffect(() => void start(), []);
+  if (user) return user.must_change ? <FirstPassword /> : <Workspace />;
+  if (user === null) return <SignIn />;
+  return problem && (
+    <main role="alert" className="grid min-h-dvh place-content-center justify-items-center gap-4 px-6 text-center">
+      <p>{problem}</p>
+      <Button variant="outline" onClick={start}>Thử lại</Button>
+    </main>
+  );
+}
+
+function Workspace() {
   const roomForSidebar = useMediaQuery("(min-width: 768px)");
   const roomForPanel = useMediaQuery("(min-width: 1180px)");
   const [sidebar, setSidebar] = useState(() => localStorage.getItem("hedgedoc.sidebar") !== "closed");
@@ -23,11 +38,6 @@ export default function App() {
   const title = useStore((s) => currentConversation(s)?.title);
   const input = useRef<HTMLInputElement>(null);
   const pickFiles = useCallback(() => input.current?.click(), []);
-
-  useEffect(() => {
-    void checkStatus();
-    void loadDocuments();
-  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
