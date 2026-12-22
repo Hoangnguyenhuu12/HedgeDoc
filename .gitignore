@@ -25,3 +25,7 @@ frontend/node_modules/
 
 # Settings of this computer only
 .claude/
+
+# Private: added documents and work reports (the sample files are already tracked)
+data/raw_docs/
+reports/

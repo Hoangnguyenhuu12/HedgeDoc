@@ -56,7 +56,7 @@
       "name": "Gemma 4 26B",
       "provider": "internal_gpu",
       "model_name": "google/gemma-4-26B-A4B-it",
-      "type": "Remote Internal GPU Server (172.16.12.230:8000)"
+      "type": "Remote Internal GPU Server (<internal-server>:8000)"
     },
     "test_cases": {
       "TC1_FACT_RETRIEVAL": {
