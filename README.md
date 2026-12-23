@@ -16,18 +16,18 @@
 
 HedgeDoc reads PDF, Word, Excel and scanned documents, finds the passages that matter for a question, and has a language model answer from them. With a local model, documents and questions stay on your computer. The interface is in Vietnamese; questions can be asked in Vietnamese or English.
 
+| Sharing one document | Settings |
+| --- | --- |
+| ![The sharing window](docs/images/sharing.png) | ![The settings window](docs/images/settings.png) |
+
 ## Features
 
-- **Answers with sources.** Open the original page or section behind an answer in one click.
-- **Shared library.** The owner chooses which documents everyone can ask about. All others stay private to the person who added them.
-- **Personal settings.** Everyone tunes temperature, top-k, hybrid search balance, answer length and more for themselves.
-- **History on every device.** Conversations are saved with the account, not in the browser.
-- **Daily backups.** Documents, index, accounts and conversations go into one zip file that can be restored with a double-click.
-- **Access from anywhere.** Invited people need only a browser and an account; the model keeps running on your computer.
-
-| Settings | Shared documents |
-| --- | --- |
-| ![Settings window](docs/images/settings.png) | ![A shared document](docs/images/shared.png) |
+- **Answers with sources.** One click opens the page or section behind an answer.
+- **Sharing per document.** Share with chosen people, with anyone who has the link, or with everyone; view only or edit.
+- **Private by default.** Each account has its own documents and its own history, on every device.
+- **Long conversations stay fast.** Older messages are summarised for the model automatically and stay readable for you.
+- **Usage at a glance.** A ring shows how much of the daily quota is used and when it resets.
+- **Daily backups.** One zip file holds everything and can be restored with a double-click.
 
 ## How it works
 
@@ -36,7 +36,7 @@ flowchart LR
     A[PDF, Word, Excel, scan] --> B[Quality gate]
     B --> C[Text extraction and OCR]
     C --> D[Chunking and embeddings]
-    D --> E[(Private stores and shared library)]
+    D --> E[(One private store per person)]
     Q[Question] --> F[Hybrid search]
     E --> F
     F --> G[Language model]
@@ -87,7 +87,7 @@ The [samples](samples) folder has three documents to try. OCR of scans needs a T
 
 ## Inviting other people
 
-1. Double-click **Manage Accounts.bat**. The first account belongs to the owner of the computer and keeps the existing documents. Then add one account per person.
+1. Double-click **Manage Accounts.bat**. The first account is the admin and keeps the existing documents. Then add one account per person.
 2. Open an HTTPS tunnel to the computer. With [Tailscale](https://tailscale.com/docs/features/tailscale-serve), only invited people can reach the address:
 
    ```bash
@@ -100,11 +100,18 @@ The [samples](samples) folder has three documents to try. OCR of scans needs a T
    HEDGEDOC_PUBLIC_HOST=my-computer.my-network.ts.net
    ```
 
+4. Send people the `https://` address, never `localhost`: on their device that means their own computer.
+
+If their browser says `DNS_PROBE_FINISHED_NXDOMAIN`, their device is not using Tailscale yet. It has to be installed there, signed in with the invited account, and show **Connected**, with **Tailscale DNS** switched on in its settings.
+
 The computer must be on while others use it. Do not forward port 8501, or port 11434 of Ollama, on your router: neither is encrypted.
 
 ## Settings
 
-Each person's answer settings affect only their own questions.
+Each person's answer settings affect only their own questions. The admin also sets everyone's daily questions, daily uploads and storage.
+
+<details>
+<summary>All answer settings and their defaults</summary>
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -115,8 +122,9 @@ Each person's answer settings affect only their own questions.
 | Top-p | 0.9 | Range of words considered when temperature is above 0 |
 | Candidates | 12 | Passages ranked before the best are kept |
 | Chunk size | 1200 characters | Passage length for documents added afterwards |
+| Auto-compact | on, at 1500 tokens | Length at which the older part of a conversation is summarised |
 
-The owner also sets the daily questions, daily uploads and storage of each guest, makes backups, and can have HedgeDoc start with Windows.
+</details>
 
 ## Backups
 
@@ -128,11 +136,17 @@ To restore one, close HedgeDoc and double-click **Restore Backup.bat**. The curr
 
 - No sign-up page. Passwords are hashed with scrypt, session tokens with SHA-256, and sessions end after 7 days without use.
 - Five wrong passwords lock sign-in for 15 minutes. New people must replace their temporary password.
-- Stores are separate for each person. The owner of the computer can still open the files on disk.
+- Stores are separate for each person, and a share opens only that one document. The owner of the computer can still open the files on disk.
+- Link sharing still requires an account. Turning it off ends access at once.
+- New files are opened first in a separate process with limits on time and memory, which stops archive bombs and oversized images.
+- Common wordings of commands hidden in documents are removed before the model reads them. This does not catch every wording, so check the source of important answers.
 - Other devices are accepted only over HTTPS and at the address in `HEDGEDOC_PUBLIC_HOST`.
 - `data/` and `.env` are never committed.
 
 ## Project structure
+
+<details>
+<summary>Folders</summary>
 
 ```text
 HedgeDoc/
@@ -142,13 +156,15 @@ HedgeDoc/
 ├── frontend/     Interface source: React, TypeScript, Tailwind
 ├── samples/      Example documents
 ├── scripts/      Account management and restoring backups
-├── server/       FastAPI server: API, accounts, settings, conversations, backups
+├── server/       FastAPI server: API, accounts, sharing, file checks, backups
 ├── services/     Adapters to the three engines
 ├── tests/        Automated tests
 ├── web/          Built interface, generated from frontend/
 ├── workflows/    Document processing pipeline
 └── run_app.py    Starts Ollama if needed, the server and the browser
 ```
+
+</details>
 
 ## Development
 

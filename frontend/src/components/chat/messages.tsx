@@ -2,6 +2,7 @@ import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import { CheckIcon, CopyIcon, RotateCwIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { Markdown } from "@/components/markdown";
 import { Tip } from "@/components/tip";
 import { Button } from "@/components/ui/button";
 import { StreamingText } from "@/components/ui/streaming-text";
@@ -15,9 +16,15 @@ const citationId = (source: Source) => `${docKey(source)} ${source.location}`;
 const useMessage = () => useAuiState((s) => s.message.metadata.custom.message as Message);
 
 export function UserMessage() {
-  const { scopeTitle } = useMessage();
+  const { scopeTitle, summary } = useMessage();
   return (
     <MessagePrimitive.Root className="flex animate-in-up flex-col items-end gap-1.5 pt-8">
+      {summary && (
+        <details className="mb-6 w-full border-t pt-3 text-sm text-muted-foreground">
+          <summary className="mx-auto w-fit rounded outline-none focus-visible:ring-2 focus-visible:ring-ring">Phần trước đã được thu gọn</summary>
+          <div className="mt-3 rounded-xl bg-muted px-4 py-3"><Markdown>{summary}</Markdown></div>
+        </details>
+      )}
       <div className="max-w-[85%] rounded-3xl bg-muted px-5 py-2.5 leading-7 break-words whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>
@@ -53,7 +60,7 @@ export function AssistantMessage() {
       {intro ? (
         <div className="flex h-7 items-center gap-3 text-[0.9375rem] text-muted-foreground">
           <PulseDots done={!waiting} label="Đang trả lời" doneLabel="Bắt đầu có câu trả lời" />
-          <span aria-hidden>{message.writing ? "Đang viết câu trả lời" : "Đang tìm trong tài liệu"}</span>
+          <span aria-hidden>{message.compacting ? "Đang thu gọn phần trò chuyện trước" : message.writing ? "Đang viết câu trả lời" : "Đang tìm trong tài liệu"}</span>
         </div>
       ) : (
         message.content && (

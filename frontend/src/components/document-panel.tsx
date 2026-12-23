@@ -1,4 +1,4 @@
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, FileSearchIcon, SparklesIcon, Trash2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, FileSearchIcon, ListXIcon, SparklesIcon, Trash2Icon, UploadIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Markdown } from "@/components/markdown";
@@ -10,8 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SkeletonLines, Spinner } from "@/components/ui/xevrion-loader-set";
 import { api, docKey, docUrl, isAbort, messageOf, postJson, type Doc } from "@/lib/api";
-import { ask, removeDocument, shareDocument, type Panel } from "@/lib/store";
-import { useStore } from "@/lib/store";
+import { ask, leaveDocument, removeDocument, replaceDocument, useStore, type Panel } from "@/lib/store";
 
 type Props = Panel & { onClose: () => void; /** The panel covers the chat, so using the chat closes it. */ covers: boolean };
 
@@ -24,7 +23,7 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
         <div className="min-w-0 flex-1 pt-1">
           <h2 ref={title} tabIndex={-1} className="truncate font-semibold outline-none">{doc.title}</h2>
           <p className="truncate text-sm text-muted-foreground">
-            {source?.location ?? (doc.shared ? `Dùng chung · ${doc.name}` : doc.name)}
+            {source?.location ?? (doc.host ? `${doc.host} chia sẻ · ${doc.role === "editor" ? "Được sửa" : "Chỉ xem"}` : doc.name)}
           </p>
         </div>
         <Button variant="ghost" size="icon" aria-label="Đóng tài liệu" onClick={onClose}>
@@ -47,19 +46,10 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
 
 function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
   const [removing, setRemoving] = useState(false);
-  const [sharing, setSharing] = useState(false);
+  const newVersion = useRef<HTMLInputElement>(null);
   const user = useStore((s) => s.user);
   const owner = user?.owner;
-  const share = async () => {
-    setSharing(true);
-    try {
-      await shareDocument(doc, !doc.shared);
-    } catch (error) {
-      toast.error(doc.shared ? "Chưa ngừng chia sẻ được" : "Chưa chia sẻ được", { description: messageOf(error) });
-    }
-    setSharing(false);
-  };
-  const shareLabel = doc.shared ? "Ngừng chia sẻ" : "Chia sẻ với mọi người";
+  const mine = !doc.share;
   const remove = async () => {
     setRemoving(true);
     try {
@@ -88,13 +78,28 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
       </Button>
       <div className="ml-auto flex">
         {/* Without accounts there is nobody to share with */}
-        {owner && user.name && (
-          <Tip label={shareLabel}>
-            <Button size="icon-sm" variant={doc.shared ? "secondary" : "ghost"} aria-label={shareLabel} aria-pressed={!!doc.shared} disabled={sharing} onClick={share}>
-              {sharing ? <Spinner label="Đang chuyển" className="[&_svg]:size-4" /> : <UsersIcon />}
+        {mine && user?.name && (
+          <Tip label="Chia sẻ">
+            <Button size="icon-sm" variant={doc.is_shared ? "secondary" : "ghost"} aria-label="Chia sẻ" onClick={() => useStore.setState({ open: { what: "sharing", doc } })}>
+              <UsersIcon />
             </Button>
           </Tip>
         )}
+        {doc.role !== "viewer" && (
+          <Tip label="Thay bằng bản mới">
+            <Button size="icon-sm" variant="ghost" aria-label="Thay bằng bản mới" onClick={() => newVersion.current?.click()}><UploadIcon /></Button>
+          </Tip>
+        )}
+        <input
+          ref={newVersion}
+          type="file"
+          hidden
+          accept={doc.name.slice(doc.name.lastIndexOf("."))}
+          onChange={(e) => {
+            if (e.target.files?.[0]) replaceDocument(doc, e.target.files[0]);
+            e.target.value = "";
+          }}
+        />
         {doc.has_original && (
           <Tip label="Tải file gốc">
             <Button size="icon-sm" variant="ghost" asChild>
@@ -102,7 +107,17 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
             </Button>
           </Tip>
         )}
-        {(owner || !doc.shared) && <AlertDialog>
+        {!mine && (
+          <Tip label="Bỏ khỏi danh sách">
+            <Button
+              size="icon-sm" variant="ghost" aria-label="Bỏ khỏi danh sách"
+              onClick={() => leaveDocument(doc).catch((e) => toast.error("Chưa bỏ được", { description: messageOf(e) }))}
+            >
+              <ListXIcon />
+            </Button>
+          </Tip>
+        )}
+        {mine && <AlertDialog>
           <Tip label="Xóa tài liệu">
             <AlertDialogTrigger asChild>
               <Button size="icon-sm" variant="ghost" aria-label="Xóa tài liệu" disabled={removing}>
@@ -114,8 +129,8 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
             <AlertDialogHeader>
               <AlertDialogTitle>Xóa {doc.title}?</AlertDialogTitle>
               <AlertDialogDescription>
-                HedgeDoc sẽ không trả lời {doc.shared && "bất kỳ ai "}từ tài liệu này nữa.
-                {doc.has_original && (owner ? ` File gốc vẫn còn trong thư mục data/${doc.shared ? "shared/" : ""}raw_docs.` : " File gốc trên máy chủ cũng bị xóa.")}
+                HedgeDoc sẽ không trả lời {doc.is_shared && "bất kỳ ai "}từ tài liệu này nữa.
+                {doc.has_original && (owner ? " File gốc vẫn còn trong thư mục data/raw_docs." : " File gốc trên máy chủ cũng bị xóa.")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

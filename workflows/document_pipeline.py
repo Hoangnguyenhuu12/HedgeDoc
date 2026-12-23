@@ -8,18 +8,25 @@ Orchestrates the complete modular Document AI flow:
 """
 
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 import pymupdf as fitz
 
 from HedgeDoc.configs.app_config import config
 from HedgeDoc.services.quality_gate_client import QualityGateClient
 from HedgeDoc.services.ocr_client import OCRClient
-from HedgeDoc.services.rag_client import RAGClient
+from HedgeDoc.services.rag_client import RAGClient, SharedDocument
 from HedgeDoc.agents.coordinator import MultiAgentCoordinator
 
 
 WORD_SUFFIXES = (".docx", ".doc")
 EXCEL_SUFFIXES = (".xlsx", ".xls")
+
+
+def _too_long(exc: Exception) -> Optional[str]:
+    # By name: the engine is loaded under a namespace of its own
+    if type(exc).__name__ == "DocumentTooLong":
+        return "Tài liệu này dài hơn mức cho phép. Bạn hãy chia nhỏ rồi thêm lại."
+    return None
 
 
 def _office_stats(file_path: Path) -> Dict[str, Any]:
@@ -53,10 +60,9 @@ def _office_stats(file_path: Path) -> Dict[str, Any]:
             wb = openpyxl.load_workbook(file_path, data_only=True)
             try:
                 chars = sum(
-                    len(str(v).strip())
+                    len(str(cell.value).strip())
                     for ws in wb.worksheets
-                    for row in ws.iter_rows(values_only=True)
-                    for v in row if v is not None
+                    for cell in ws._cells.values() if cell.value is not None
                 )
                 stats.update(char_count=chars, sheet_count=len(wb.worksheets))
             finally:
@@ -226,7 +232,7 @@ class DocumentPipelineOrchestrator:
             except Exception as exc:
                 return {
                     "status": "error",
-                    "message": "Không đọc được nội dung file này. File có thể đã hỏng hoặc sai định dạng.",
+                    "message": _too_long(exc) or "Không đọc được nội dung file này. File có thể đã hỏng hoặc sai định dạng.",
                     "detail": str(exc),
                     "file_name": file_path.name,
                     "quality_assessment": assessment
@@ -280,7 +286,7 @@ class DocumentPipelineOrchestrator:
         except Exception as exc:
             return {
                 "status": "error",
-                "message": "Không lưu được nội dung tài liệu. Bạn thử thêm lại nhé.",
+                "message": _too_long(exc) or "Không lưu được nội dung tài liệu. Bạn thử thêm lại nhé.",
                 "detail": str(exc),
                 "file_name": file_path.name,
                 "quality_assessment": assessment,
@@ -355,7 +361,9 @@ class DocumentPipelineOrchestrator:
         top_k: int = 4,
         chat_history: Optional[List[Dict[str, str]]] = None,
         doc_name: Optional[str] = None,
-        tuning: Optional[Dict[str, Any]] = None
+        tuning: Optional[Dict[str, Any]] = None,
+        shared: Sequence[SharedDocument] = (),
+        share: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Executes query retrieval and synthesis with real-time token streaming.
@@ -365,6 +373,8 @@ class DocumentPipelineOrchestrator:
             top_k=top_k,
             chat_history=chat_history,
             doc_name=doc_name,
-            tuning=tuning
+            tuning=tuning,
+            shared=shared,
+            share=share
         )
 

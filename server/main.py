@@ -3,9 +3,10 @@ Web server of HedgeDoc: serves the interface in web/ and the JSON API behind it.
 It only listens on 127.0.0.1. Without accounts, only this computer can use it. Once there are
 accounts (scripts/manage_accounts.py), everyone signs in, and other people can come in through an HTTPS
 tunnel whose address is in HEDGEDOC_PUBLIC_HOST. Each person has a separate store of documents, and
-everyone can also ask the shared library, which only the owner of the computer changes.
+can share single documents with others.
 """
 
+import datetime
 import json
 import logging
 import queue
@@ -17,7 +18,7 @@ import zipfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Dict, Iterator, List, Optional
+from typing import Annotated, Any, Dict, Iterator, List, Literal, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -31,11 +32,12 @@ from pydantic import BaseModel, Field
 
 from HedgeDoc.agents.language_utils import clean_doc_title
 from HedgeDoc.configs.app_config import config
-from HedgeDoc.server import autostart, backup
+from HedgeDoc.server import autostart, backup, probe
 from HedgeDoc.server.accounts import Accounts, RateLimit, User
 from HedgeDoc.server.settings import Limits, Tuning, default_limits, default_tuning
+from HedgeDoc.server.sharing import Share, Shares
 from HedgeDoc.server.userdata import UserData
-from HedgeDoc.services.rag_client import RAGClient
+from HedgeDoc.services.rag_client import RAGClient, SharedDocument
 from HedgeDoc.workflows.document_pipeline import DocumentPipelineOrchestrator
 
 logger = logging.getLogger("hedgedoc")
@@ -45,6 +47,7 @@ KINDS = {
     ".pdf": "pdf", ".docx": "word", ".xlsx": "excel", ".xls": "excel",
     ".png": "image", ".jpg": "image", ".jpeg": "image",
 }
+CHARS_PER_TOKEN = 2.5  # a cautious size for Vietnamese text, as in the RAG engine
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "testserver"}
 FORWARDED = ("x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip")
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -52,6 +55,7 @@ MAX_UNPACKED_BYTES = 500 * 1024 * 1024  # Word and Excel files are zip files
 MAX_BODY_BYTES = 1024 * 1024  # of requests that are not uploads
 MAX_CONVERSATION_BYTES = 2 * 1024 * 1024
 MAX_GUEST_PAGES = 1000
+MAX_GUEST_CHUNKS, MAX_CHUNKS = 10_000, 60_000  # per document: indexing one keeps the others waiting
 MAX_WAITING_UPLOADS = 3  # per person
 MAX_ANSWERS_EACH, MAX_ANSWERS = 2, 6  # being written at the same time
 OLLAMA_OFF = "Bộ trả lời chưa chạy. Hãy mở lại HedgeDoc (hoặc mở Ollama) rồi thử lại."
@@ -60,7 +64,7 @@ app = FastAPI(title="HedgeDoc", docs_url=None, redoc_url=None, openapi_url=None)
 
 _create_lock = threading.Lock()
 _ingest_lock = threading.Lock()
-_change_lock = threading.Lock()  # removing or moving documents; a backup needs both locks
+_change_lock = threading.Lock()  # removing documents; a backup needs both locks
 
 
 # ---------------------------------------------------- accounts and access
@@ -78,6 +82,7 @@ requests_by_user = RateLimit(300, 60)
 
 _accounts: Optional[Accounts] = None
 _userdata: Optional[UserData] = None
+_shares: Optional[Shares] = None
 
 
 def get_accounts() -> Accounts:
@@ -94,6 +99,15 @@ def get_userdata() -> UserData:
         if _userdata is None:
             _userdata = UserData(config.USER_DATA_DB)
         return _userdata
+
+
+def get_shares() -> Shares:
+    global _shares
+    data = get_userdata()
+    with _create_lock:
+        if _shares is None or _shares._db != data._db:
+            _shares = Shares(data)
+        return _shares
 
 
 def cookie_name(request: Request) -> str:
@@ -252,50 +266,59 @@ def change_password(body: NewPassword, request: Request) -> Dict[str, bool]:
 @dataclass
 class Space:
     """
-    The documents of one person, or the shared library. A person's questions search their own store and
-    the library, never the store of anyone else.
+    The documents of one person. A person's questions search their own store and, by name, the single
+    documents that others share with them; never anything else of someone else's store.
     """
     user: User
     files: Path
     pipeline: DocumentPipelineOrchestrator
-    shared: bool = False
 
 
 _spaces: Dict[str, Space] = {}
-
-
-LIBRARY = User("shared", "", owner=False)  # no account can have this id
-
-
-def get_shared() -> Space:
-    with _create_lock:
-        return _shared()
-
-
-def _shared() -> Space:
-    if LIBRARY.id not in _spaces:
-        files = config.SHARED_DIR / "raw_docs"
-        files.mkdir(parents=True, exist_ok=True)
-        pipeline = DocumentPipelineOrchestrator(rag_client=RAGClient(store_dir=config.SHARED_DIR / "chroma_db"))
-        _spaces[LIBRARY.id] = Space(LIBRARY, files, pipeline, shared=True)
-    return _spaces[LIBRARY.id]
 
 
 def get_space(user: User) -> Space:
     with _create_lock:
         space = _spaces.get(user.id)
         if space is None:
-            library = getattr(_shared().pipeline, "rag_client", None)
             if user.owner:
-                pipeline = DocumentPipelineOrchestrator(rag_client=RAGClient(shared=library))
-                space = Space(user, config.RAW_DOCS_DIR, pipeline)
+                space = Space(user, config.RAW_DOCS_DIR, DocumentPipelineOrchestrator())
             else:
                 folder = config.USERS_DIR / user.id
                 (folder / "raw_docs").mkdir(parents=True, exist_ok=True)
-                pipeline = DocumentPipelineOrchestrator(rag_client=RAGClient(store_dir=folder / "chroma_db", shared=library))
+                pipeline = DocumentPipelineOrchestrator(rag_client=RAGClient(store_dir=folder / "chroma_db"))
                 space = Space(user, folder / "raw_docs", pipeline)
             _spaces[user.id] = space
         return space
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a document is and what the person asking may do with it: "owner", "editor" or "viewer"."""
+    space: Space
+    role: str = "owner"
+    share: Optional[Share] = None
+
+
+def shared_places(user: User, share_id: Optional[str] = None) -> Dict[str, Place]:
+    """What others share with this person, by the id of the share."""
+    places = {}
+    for share, role in get_shares().reachable(user.id, share_id):
+        host = get_accounts().get(share.owner)
+        if host and has_document(get_space(host), share.name):
+            places[share.id] = Place(get_space(host), role, share)
+    return places
+
+
+def find_place(user: User, name: str, share_id: Optional[str]) -> Place:
+    """The document of that name in the person's own store, or the shared one with that id."""
+    if not share_id:
+        return Place(get_space(user))
+    place = shared_places(user, share_id).get(share_id)
+    if place is None or place.share.name != name:
+        # The same words whether it never existed or is not shared any more
+        raise HTTPException(404, "Không tìm thấy tài liệu này, hoặc bạn không còn được chia sẻ.")
+    return place
 
 
 def signed_in(request: Request) -> User:
@@ -314,20 +337,14 @@ def own_space(user: User = Depends(signed_in)) -> Space:
     return get_space(user)
 
 
-def readable_space(shared: bool = False, user: User = Depends(signed_in)) -> Space:
-    """The person's own store, or the shared library with ?shared=true."""
-    return get_shared() if shared else get_space(user)
-
-
-def changeable_space(shared: bool = False, user: User = Depends(signed_in)) -> Space:
-    return readable_space(shared, owner_only(user) if shared else user)
+def readable_place(name: str, share: Optional[str] = None, user: User = Depends(signed_in)) -> Place:
+    return find_place(user, name, share)
 
 
 Me = Depends(signed_in)
 Owner = Depends(owner_only)
 Own = Depends(own_space)
-Readable = Depends(readable_space)
-Changeable = Depends(changeable_space)
+Readable = Depends(readable_place)
 
 
 def tuning_of(user: User) -> Tuning:
@@ -412,14 +429,20 @@ def original_file(space: Space, name: str) -> Optional[Path]:
     return path if path.is_file() else None
 
 
-def describe(space: Space, name: str) -> Dict[str, Any]:
+def describe(place: Place, name: str, shared_names: Optional[set] = None) -> Dict[str, Any]:
+    space, share = place.space, place.share
+    if share is None and shared_names is None:
+        shared_names = get_shares().shared_names(space.user.id)
     kind = KINDS.get(Path(name).suffix.lower(), "other")
     original = original_file(space, name)
     return {
         "name": name,
         "title": clean_doc_title(name),
         "kind": kind,
-        "shared": space.shared,
+        "share": share and share.id,
+        "role": place.role,
+        "host": share and space.user.name,
+        "is_shared": share is not None or name in shared_names,
         "has_original": original is not None,
         "has_pages": original is not None and kind in ("pdf", "image"),
     }
@@ -445,33 +468,50 @@ def require_original(space: Space, name: str) -> Path:
 @app.get("/api/documents")
 def documents(own: Space = Own) -> List[Dict[str, Any]]:
     try:
-        return [
-            describe(space, d["file_name"])
-            for space in (get_shared(), own) for d in space.pipeline.list_indexed_documents()
+        names = get_shares().shared_names(own.user.id)
+        return [describe(Place(own), d["file_name"], names) for d in own.pipeline.list_indexed_documents()] + [
+            describe(place, place.share.name) for place in shared_places(own.user).values()
         ]
     except Exception as exc:
         raise HTTPException(500, explain(exc))
 
 
-def ingest(space: Space, user: User, temp_dir: Path, path: Path) -> Iterator[Dict[str, Any]]:
+def ingest(place: Place, user: User, temp_dir: Path, path: Path) -> Iterator[Dict[str, Any]]:
     """Runs the pipeline in a thread, started at once, and passes its progress on as it happens."""
     events: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+    space = place.space
+
+    def still_allowed() -> bool:
+        """An editor may have lost the document while the file was waiting."""
+        return place.share is None or getattr(shared_places(user, place.share.id).get(place.share.id), "role", "") == "editor"
+
+    def tell(text: str, part: float) -> None:
+        events.put({"type": "progress", "text": text, "part": part})
 
     def work():
         try:
+            tell("Đang kiểm tra tài liệu…", 0.1)
+            problem = probe.problem(path)
+            if problem:
+                logger.warning("%s refused: %s", path.name, problem)
+                return events.put({"type": "error", "text": problem})
+            if _ingest_lock.locked():
+                tell("Đang chờ file khác xong…", 0.1)
             with _ingest_lock:
-                space.pipeline.rag_client.set_chunk_size(tuning_of(user).chunk_size)
-                result = space.pipeline.process_document(
-                    path,
-                    progress_callback=lambda text, part: events.put({"type": "progress", "text": text, "part": part})
+                if not still_allowed():
+                    return events.put({"type": "error", "text": "Bạn không còn quyền sửa tài liệu này."})
+                space.pipeline.rag_client.prepare(
+                    tuning_of(user).chunk_size, MAX_CHUNKS if user.owner else MAX_GUEST_CHUNKS,
+                    lambda part: tell(f"Đang ghi nhớ nội dung… {round(part * 100)}%", part)
                 )
+                result = space.pipeline.process_document(path, progress_callback=tell)
                 if result["status"] == "success":
                     shutil.move(str(path), str(space.files / path.name))
                     recommendation = (result.get("quality_assessment") or {}).get("recommendation")
                     scanned = (result.get("ocr_summary") or {}).get("scanned_pages")
                     events.put({
                         "type": "done",
-                        "document": describe(space, path.name),
+                        "document": describe(place, path.name),
                         "notice": result.get("notice") or (
                             "Bản scan hơi mờ, nên kiểm tra lại số liệu trên trang gốc."
                             if scanned and recommendation == "enhance_before_ocr" else None
@@ -526,12 +566,18 @@ def file_problem(path: Path, user: User) -> Optional[str]:
 UNLIMITED = 10 ** 9
 
 
+def count_use(user: User, kind: str, most: Optional[int]) -> bool:
+    """Counts one use; False if the person has none left today. The owner is counted but never limited."""
+    return get_accounts().use(user.id, kind, UNLIMITED if user.owner or most is None else most)
+
+
 def stored_bytes(space: Space, but: str = "") -> int:
     return sum(f.stat().st_size for f in space.files.iterdir() if f.name != but)
 
 
 @app.post("/api/documents")
-def add_document(file: UploadFile, space: Space = Own) -> StreamingResponse:
+def add_document(file: UploadFile, share: Optional[str] = None, user: User = Me) -> StreamingResponse:
+    """Adds a document, or a new version of the one with that name; with ?share=, of someone else's document."""
     name = Path((file.filename or "").replace("\\", "/")).name
     if Path(name).suffix.lower() not in KINDS:
         raise HTTPException(415, "Chỉ nhận file PDF, Word (.docx), Excel và ảnh (.png, .jpg).")
@@ -540,16 +586,16 @@ def add_document(file: UploadFile, space: Space = Own) -> StreamingResponse:
     problem = models_problem()
     if problem:
         raise HTTPException(503, problem)
-    user, most = space.user, limits()
-    # A new version of a document the owner shares replaces the shared one
-    if user.owner and not has_document(space, name) and has_document(get_shared(), name):
-        space = get_shared()
-    if not user.owner:
-        used = stored_bytes(space, but=name)
+    place, most = find_place(user, name, share), limits()
+    if place.role == "viewer":
+        raise HTTPException(403, "Bạn chỉ được xem tài liệu này.")
+    if not place.space.user.owner:  # the room is that of the person whose document it is
+        used = stored_bytes(place.space, but=name)
         if most.storage_mb is not None and used + (file.size or 0) > most.storage_mb * 1024 * 1024:
-            raise HTTPException(413, f"Bạn đã dùng gần hết {most.storage_mb} MB. Hãy xóa bớt tài liệu cũ rồi thêm lại.")
-        if not get_accounts().use(user.id, "uploads", UNLIMITED if most.uploads is None else most.uploads):
-            raise HTTPException(429, f"Hôm nay bạn đã thêm đủ {most.uploads} file. Mai bạn thêm tiếp nhé.")
+            whose = "Bạn đã dùng" if share is None else "Chủ tài liệu đã dùng"
+            raise HTTPException(413, f"{whose} gần hết {most.storage_mb} MB. Cần xóa bớt tài liệu cũ rồi thêm lại.")
+    if not count_use(user, "uploads", most.uploads):
+        raise HTTPException(429, f"Hôm nay bạn đã thêm đủ {most.uploads} file. Mai bạn thêm tiếp nhé.")
     if not uploads.take(user):
         raise HTTPException(429, "Đang có nhiều file chờ xử lý. Bạn đợi các file trước xong rồi thêm tiếp nhé.")
 
@@ -571,11 +617,11 @@ def add_document(file: UploadFile, space: Space = Own) -> StreamingResponse:
         shutil.rmtree(temp_dir, ignore_errors=True)
         uploads.free(user)
         raise
-    return ndjson(ingest(space, user, temp_dir, temp_dir / name))
+    return ndjson(ingest(place, user, temp_dir, temp_dir / name))
 
 
 @app.delete("/api/documents/{name}")
-def remove_document(name: str, space: Space = Changeable) -> Dict[str, bool]:
+def remove_document(name: str, space: Space = Own) -> Dict[str, bool]:
     """
     Forgets a document. The owner's original file stays in the data folder; other people cannot
     see that folder, so theirs is really deleted.
@@ -585,51 +631,109 @@ def remove_document(name: str, space: Space = Changeable) -> Dict[str, bool]:
         with _change_lock:
             ok = space.pipeline.delete_document(name)
             original = original_file(space, name)
-            if ok and original and not (space.user.owner or space.shared):
+            if ok and original and not space.user.owner:
                 original.unlink()
+            if ok:
+                get_shares().forget(space.user.id, name)
         return {"ok": ok}
     except Exception as exc:
         raise HTTPException(500, explain(exc))
 
 
+Role = Literal["viewer", "editor"]
+
+
+class Person(BaseModel):
+    name: str = Field(max_length=64)
+    role: Role
+
+
 class Sharing(BaseModel):
-    shared: bool
+    people: List[Person] = Field(max_length=100)
+    access: Literal["restricted", "everyone", "link"]
+    role: Role  # of "everyone" and "link"
+
+
+def sharing_of(request: Request, user: User, name: str) -> Dict[str, Any]:
+    shares, accounts = get_shares(), get_accounts()
+    share = shares.of_document(user.id, name)
+    names = {u.id: u.name for u in accounts.users()}
+    # "localhost" in a link would lead other people to their own computer
+    base = f"https://{config.PUBLIC_HOST}" if config.PUBLIC_HOST else str(request.base_url).rstrip("/")
+    return {
+        "people": [{"name": names[i], "role": r} for i, r in shares.people(share).items() if i in names] if share else [],
+        "access": share.access if share else "restricted",
+        "role": share.role if share else "viewer",
+        "link": f"{base}/?doc={share.id}" if share else None,
+        # Only the owner knows who has an account; other people type the name of who they mean
+        "known": [u.name for u in accounts.users() if u.id != user.id] if user.owner else [],
+    }
+
+
+def require_accounts(user: User) -> None:
+    if not user.name:
+        raise HTTPException(400, "Cần có tài khoản cho mọi người trước. Hãy mở Manage Accounts.bat.")
+
+
+@app.get("/api/documents/{name}/sharing")
+def sharing(name: str, request: Request, user: User = Me) -> Dict[str, Any]:
+    require_accounts(user)
+    require_document(get_space(user), name)
+    return sharing_of(request, user, name)
 
 
 @app.put("/api/documents/{name}/sharing")
-def share_document(name: str, body: Sharing, user: User = Owner) -> Dict[str, Any]:
-    """Moves a document of the owner into the shared library, or back. Its index moves along, so this is quick."""
-    here, there = (get_space(user), get_shared()) if body.shared else (get_shared(), get_space(user))
+def change_sharing(name: str, body: Sharing, request: Request, user: User = Me) -> Dict[str, Any]:
+    """Only the person who added a document decides who else may use it."""
+    require_accounts(user)
+    ids = {u.name: u.id for u in get_accounts().users()}
+    people = {}
+    for person in body.people:
+        wanted = person.name.strip().lower()
+        if wanted == user.name:
+            raise HTTPException(400, "Bạn là chủ của tài liệu này rồi.")
+        if wanted not in ids:
+            raise HTTPException(400, f"Không có tài khoản nào tên {wanted}.")
+        people[ids[wanted]] = person.role
     with _change_lock:
-        require_document(here, name)
-        if has_document(there, name):
-            raise HTTPException(409, "Bên kia đã có một tài liệu cùng tên. Hãy xóa hoặc đổi tên một trong hai.")
-        original = original_file(here, name)
-        try:
-            if original:
-                shutil.copy2(original, there.files / name)
-            here.pipeline.rag_client.copy_document(name, there.pipeline.rag_client)
-        except Exception as exc:
-            there.pipeline.delete_document(name)
-            raise HTTPException(500, explain(exc))
-        here.pipeline.delete_document(name)
-        if original:
-            original.unlink()
-        return describe(there, name)
+        require_document(get_space(user), name)
+        get_shares().save(user.id, name, body.access, body.role, people)
+    return sharing_of(request, user, name)
+
+
+@app.post("/api/shares/{id}")
+def open_shared(id: str, user: User = Me) -> Dict[str, Any]:
+    """Follows a link to a document. From then on it is in the person's list."""
+    get_shares().open_link(id, user.id)
+    place = shared_places(user, id).get(id)
+    if place:
+        return describe(place, place.share.name)
+    # Someone who opens the link of their own document
+    for name in get_shares().shared_names(user.id):
+        if get_shares().of_document(user.id, name).id == id and has_document(get_space(user), name):
+            return describe(Place(get_space(user)), name)
+    raise HTTPException(404, "Link này không còn dùng được, hoặc tài liệu chưa được chia sẻ với bạn.")
+
+
+@app.delete("/api/shares/{id}")
+def leave_shared(id: str, user: User = Me) -> Dict[str, bool]:
+    """Takes a document of someone else off one's own list."""
+    get_shares().leave(id, user.id)
+    return {"ok": True}
 
 
 @app.get("/api/documents/{name}/text")
-def document_text(name: str, space: Space = Readable) -> List[Dict[str, Any]]:
-    require_document(space, name)
+def document_text(name: str, place: Place = Readable) -> List[Dict[str, Any]]:
+    require_document(place.space, name)
     return [
         {"location": readable_location(s["location"]), "text": passage(s["text"])}
-        for s in space.pipeline.rag_client.get_document_sections(name)
+        for s in place.space.pipeline.rag_client.get_document_sections(name)
     ]
 
 
 @app.get("/api/documents/{name}/pages")
-def page_count(name: str, space: Space = Readable) -> Dict[str, int]:
-    with pymupdf.open(require_original(space, name)) as doc:
+def page_count(name: str, place: Place = Readable) -> Dict[str, int]:
+    with pymupdf.open(require_original(place.space, name)) as doc:
         return {"count": len(doc)}
 
 
@@ -653,24 +757,26 @@ def render_page(space: Space, name: str, number: int, texts: List[str]) -> Respo
             page.add_highlight_annot(quads).update()
         # About 1400 pixels wide: sharp on a high-density screen
         zoom = min(1400 / max(page.rect.width, 1), 4)
+        # A page can be drawn very long; this many pixels are plenty
+        zoom = min(zoom, (20_000_000 / max(page.rect.width * page.rect.height, 1)) ** 0.5)
         image = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)).tobytes("jpg")
         return Response(image, media_type="image/jpeg", headers={"X-Marked": "1" if quads else "0"})
 
 
 @app.get("/api/documents/{name}/pages/{number}")
-def page_image(name: str, number: int, space: Space = Readable) -> Response:
-    return render_page(space, name, number, [])
+def page_image(name: str, number: int, place: Place = Readable) -> Response:
+    return render_page(place.space, name, number, [])
 
 
 @app.post("/api/documents/{name}/pages/{number}")
-def marked_page_image(name: str, number: int, marks: Marks, space: Space = Readable) -> Response:
+def marked_page_image(name: str, number: int, marks: Marks, place: Place = Readable) -> Response:
     """The page with the given passages highlighted; X-Marked says whether they were found."""
-    return render_page(space, name, number, marks.texts)
+    return render_page(place.space, name, number, marks.texts)
 
 
 @app.get("/api/documents/{name}/file")
-def download(name: str, space: Space = Readable) -> FileResponse:
-    return FileResponse(require_original(space, name), filename=name)
+def download(name: str, place: Place = Readable) -> FileResponse:
+    return FileResponse(require_original(place.space, name), filename=name)
 
 
 # -------------------------------------------------------------------- chat
@@ -683,7 +789,8 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     history: List[Turn] = Field(default_factory=list, max_length=50)
     document: Optional[str] = None
-    shared: bool = False  # whether that document is in the shared library
+    share: Optional[str] = None  # which shared document it is, if it is not one's own
+    summary: str = Field(default="", max_length=8000)  # of what came before the history
 
 
 def passage(text: str) -> str:
@@ -727,12 +834,14 @@ def readable_location(location: str) -> str:
     return "Phần mở đầu" if location == "Mục mở đầu" else location
 
 
-def to_sources(space: Space, citations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def to_sources(space: Space, citations: List[Dict[str, Any]], shared: Dict[str, Place]) -> List[Dict[str, Any]]:
     """Citations grouped by place in the document, best first."""
     places: Dict[Any, Dict[str, Any]] = {}
     for c in citations:
-        home = get_shared() if c.get("shared") else space
-        key = (home.shared, c["source"], c["page"], c.get("location"))
+        home = shared.get(c["share"]) if c.get("share") else Place(space)
+        if home is None:
+            continue
+        key = (c.get("share"), c["source"], c["page"], c.get("location"))
         text = passage(c["text"])
         if key in places:
             places[key]["texts"].append(text)
@@ -741,19 +850,50 @@ def to_sources(space: Space, citations: List[Dict[str, Any]]) -> List[Dict[str, 
     return list(places.values())
 
 
+RECENT_TURNS = 2  # kept word for word when the rest is summarised
+
+
+def remembered(space: Space, q: Question, tuning: Tuning) -> Iterator[Dict[str, Any]]:
+    """
+    Tells the browser when it shortened the history, and returns the turns to give to the model.
+    A long history leaves less room for passages and makes a small model slower and less exact.
+    """
+    turns = [t.model_dump() for t in q.history]
+    if q.summary:
+        turns.insert(0, {"role": "summary", "content": q.summary})
+    if not tuning.auto_compact:
+        return turns[-6:]
+    size = sum(len(t["content"]) for t in turns) / CHARS_PER_TOKEN
+    if size <= tuning.compact_at or len(q.history) <= RECENT_TURNS:
+        return turns
+    yield {"type": "compacting"}
+    try:
+        summary = space.pipeline.coordinator.research_agent.compact(turns[:-RECENT_TURNS])[:8000]
+    except Exception:
+        logger.exception("Could not summarise the conversation")
+        return turns[-6:]
+    if not summary:
+        return turns[-6:]
+    yield {"type": "compacted", "summary": summary, "kept": RECENT_TURNS}
+    return [{"role": "summary", "content": summary}] + turns[-RECENT_TURNS:]
+
+
 def answer(space: Space, user: User, q: Question) -> Iterator[Dict[str, Any]]:
     # Taken here and not before: this always gives it back, even when the browser is closed meanwhile
     if not answers.take(user):
         yield {"type": "error", "text": "Máy đang bận trả lời các câu khác. Bạn đợi một chút rồi hỏi lại nhé."}
         return
     try:
-        tuning = tuning_of(user)
+        tuning, shared = tuning_of(user), shared_places(user)
+        history = yield from remembered(space, q, tuning)
         result = space.pipeline.stream_query(
             query_text=q.question,
             top_k=tuning.top_k,
             tuning=tuning.for_question(),
-            chat_history=[t.model_dump() for t in q.history],
-            doc_name=q.document
+            chat_history=history,
+            doc_name=q.document,
+            shared=[SharedDocument(key, p.share.name, p.space.pipeline.rag_client) for key, p in shared.items()],
+            share=q.share if q.document else None
         )
         yield {"type": "started"}
         text = ""
@@ -762,7 +902,7 @@ def answer(space: Space, user: User, q: Question) -> Iterator[Dict[str, Any]]:
             yield {"type": "token", "text": token}
         yield {
             "type": "done",
-            "sources": relevant_sources(to_sources(space, result["citations"]), text),
+            "sources": relevant_sources(to_sources(space, result["citations"], shared), text),
             "followups": result["suggested_followups"],
         }
     except Exception as exc:
@@ -773,11 +913,10 @@ def answer(space: Space, user: User, q: Question) -> Iterator[Dict[str, Any]]:
 
 @app.post("/api/chat")
 def chat(q: Question, user: User = Me) -> StreamingResponse:
-    space = get_shared() if q.document and q.shared else get_space(user)
+    space, most = get_space(user), limits().questions
     if q.document:
-        require_document(space, q.document)
-    most = limits().questions
-    if not user.owner and not get_accounts().use(user.id, "questions", UNLIMITED if most is None else most):
+        require_document(find_place(user, q.document, q.share).space, q.document)
+    if not count_use(user, "questions", most):
         raise HTTPException(429, f"Hôm nay bạn đã hỏi đủ {most} câu. Mai bạn hỏi tiếp nhé.")
     return ndjson(answer(space, user, q))
 
@@ -831,19 +970,38 @@ def backup_status() -> Dict[str, Any]:
 def settings(request: Request, user: User = Me) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "tuning": tuning_of(user), "defaults": default_tuning(), "model": config.LLM_MODEL,
-        "limits": limits().model_dump(), "usage": None, "computer": None,
+        "limits": limits().model_dump(), "computer": None,
     }
     if user.owner:
         # The startup entry belongs to whoever sits at the computer
         can_start = autostart.AVAILABLE and request.state.direct
         result["computer"] = {"backup": backup_status(), "autostart": autostart.is_on() if can_start else None}
-    else:
-        used = get_accounts().used(user.id)
-        result["usage"] = {
-            "questions": used.get("questions", 0), "uploads": used.get("uploads", 0),
-            "storage_mb": round(stored_bytes(get_space(user)) / 1024 ** 2, 1),
-        }
     return result
+
+
+def next_midnight() -> float:
+    """When the daily counts start again, by the clock of this computer."""
+    tomorrow = datetime.date.today() + datetime.timedelta(days=1)
+    return datetime.datetime.combine(tomorrow, datetime.time()).timestamp()
+
+
+@app.get("/api/usage")
+def usage(user: User = Me) -> Dict[str, Any]:
+    def used(who: User) -> Dict[str, Any]:
+        today = get_accounts().used(who.id)
+        return {
+            "questions": today.get("questions", 0), "uploads": today.get("uploads", 0),
+            "storage_mb": round(stored_bytes(get_space(who)) / 1024 ** 2, 1),
+        }
+
+    nothing = Limits(questions=None, uploads=None, storage_mb=None)
+    return {
+        "used": used(user),
+        "limits": nothing if user.owner else limits().model_dump(),
+        "resets": next_midnight(),
+        "people": [{"name": u.name, **used(u)} for u in get_accounts().users() if not u.owner] if user.owner else None,
+        "guest_limits": limits().model_dump() if user.owner else None,
+    }
 
 
 @app.put("/api/settings")

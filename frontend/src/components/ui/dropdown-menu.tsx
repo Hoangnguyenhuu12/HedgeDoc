@@ -111,7 +111,15 @@ function DropdownMenuItem({
   )
 }
 
+function DropdownMenuSeparator({
+  className,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Separator>) {
+  return <DropdownMenuPrimitive.Separator className={cn("mx-1 my-1.5 h-px bg-border", className)} {...props} />
+}
+
 export {
+  DropdownMenuSeparator,
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,

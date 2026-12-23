@@ -1,6 +1,7 @@
-"""Tests of the shared library, settings, saved conversations and backups."""
+"""Tests of sharing, usage, settings, saved conversations and backups."""
 
 import sqlite3
+import time
 import zipfile
 
 import pytest
@@ -15,71 +16,168 @@ from HedgeDoc.tests.test_server import docx, events
 PDF = b"%PDF-1.4 cua chu may"
 
 
+NAME = "quy che.pdf"
+PATH = f"/api/documents/{NAME}"
+
+
 @pytest.fixture
-def shared(server):  # noqa: F811
-    """The owner's "quy che.pdf" is in the shared library; nobody else has a document of that name."""
+def share(server):  # noqa: F811
+    """Shares the owner's document; nobody else has one of that name. Returns the id of the share."""
     for who in (GUEST, OTHER):
         main.get_space(server.check(*who)).pipeline.names.clear()
-    main.get_shared().pipeline.names.clear()
-    space = main.get_space(server.check(*OWNER))
-    (space.files / "quy che.pdf").write_bytes(PDF)
-    reply = signed_in(OWNER).put("/api/documents/quy che.pdf/sharing", json={"shared": True})
-    assert reply.status_code == 200 and reply.json()["shared"] is True
-    return space
+    (main.get_space(server.check(*OWNER)).files / NAME).write_bytes(PDF)
+
+    def change(people=(), access="restricted", role="viewer", status=200):
+        body = {"people": [{"name": n, "role": r} for n, r in people], "access": access, "role": role}
+        reply = signed_in(OWNER).put(f"{PATH}/sharing", json=body)
+        assert reply.status_code == status, reply.text
+        return reply.json()["link"].split("?doc=")[1] if status == 200 else None
+    return change
 
 
-def test_everyone_reads_a_shared_document_and_only_the_owner_changes_it(shared):
-    lan, owner = signed_in(GUEST), signed_in(OWNER)
-    path = "/api/documents/quy che.pdf"
-    assert [(d["name"], d["shared"]) for d in lan.get("/api/documents").json()] == [("quy che.pdf", True)]
-    assert lan.get(f"{path}/file?shared=true").content == PDF
-    assert lan.get(f"{path}/file").status_code == 404
-    assert lan.delete(f"{path}?shared=true").status_code == 403
-    assert lan.put(f"{path}/sharing", json={"shared": False}).status_code == 403
-    assert owner.put(f"{path}/sharing", json={"shared": False}).json()["shared"] is False
-    assert (shared.files / "quy che.pdf").read_bytes() == PDF
-    assert lan.get(f"{path}/file?shared=true").status_code == 404
+def status_of(client, id):
+    return client.get(f"{PATH}/file?share={id}").status_code
 
 
-def test_sharing_never_replaces_another_document(shared):
-    shared.pipeline.names.append("quy che.pdf")
-    assert signed_in(OWNER).put("/api/documents/quy che.pdf/sharing", json={"shared": True}).status_code == 409
+def listed(client):
+    return [(d["name"], d["role"], d["host"]) for d in client.get("/api/documents").json() if d["share"]]
 
 
-def test_failed_sharing_leaves_the_document_where_it_was(shared, monkeypatch):
-    def broken(*_):
-        raise OSError("disk full")
-    owner, library = signed_in(OWNER), main.get_shared()
-    monkeypatch.setattr(library.pipeline.rag_client, "copy_document", broken)
-    shared.pipeline.names.clear()
-    library.pipeline.delete_document = lambda name: library.pipeline.names.remove(name)
-    shared.pipeline.delete_document = lambda name: True
-    assert owner.put("/api/documents/quy che.pdf/sharing", json={"shared": False}).status_code == 500
-    assert "quy che.pdf" in library.pipeline.names and (library.files / "quy che.pdf").exists()
+def test_only_the_chosen_person_can_use_a_document(share):
+    lan, minh = signed_in(GUEST), signed_in(OTHER)
+    id = share([(GUEST[0], "viewer")])
+    assert listed(lan) == [(NAME, "viewer", OWNER[0])] and listed(minh) == []
+    assert lan.get(f"{PATH}/file?share={id}").content == PDF
+    # Someone else cannot tell a share they may not use from one that does not exist
+    refused, unknown = minh.get(f"{PATH}/file?share={id}"), minh.get(f"{PATH}/file?share=khong-co")
+    assert refused.status_code == unknown.status_code == 404 and refused.json() == unknown.json()
+    assert minh.post(f"/api/shares/{id}").status_code == 404
+    assert lan.get(f"{PATH}/file").status_code == 404
+    share()
+    assert status_of(lan, id) == 404 and listed(lan) == []
 
 
-def test_new_version_of_a_shared_document_stays_shared(shared):
-    main.get_shared().pipeline.names.append("noi quy.docx")
-    files = {"file": ("noi quy.docx", docx())}
-    assert events(signed_in(OWNER).post("/api/documents", files=files))[-1]["document"]["shared"] is True
-    assert events(signed_in(GUEST).post("/api/documents", files=files))[-1]["document"]["shared"] is False
-
-
-def test_questions_about_a_shared_document_go_to_the_library(shared):
+def test_a_share_opens_one_document_and_no_other(share, server):  # noqa: F811
+    id = share([(GUEST[0], "editor")])
     lan = signed_in(GUEST)
-    question = {"question": "Nghỉ mấy ngày?", "document": "quy che.pdf"}
+    for path in ("bang.xlsx/file", "bang.xlsx/text", "bang.xlsx/pages"):
+        assert lan.get(f"/api/documents/{path}?share={id}").status_code == 404
+    files = {"file": ("khac.docx", docx())}
+    assert lan.post(f"/api/documents?share={id}", files=files).status_code == 404
+    lan.post("/api/chat", json={"question": "?"})
+    asked = main.get_space(server.check(*GUEST)).pipeline.asked
+    assert [(d.key, d.file_name) for d in asked["shared"]] == [(id, NAME)]
+
+
+def test_link_works_for_those_who_have_it_until_it_is_switched_off(share):
+    lan, minh = signed_in(GUEST), signed_in(OTHER)
+    id = share(access="link")
+    assert listed(lan) == [] and status_of(lan, id) == 404  # nobody is told about it
+    assert lan.post(f"/api/shares/{id}").json()["name"] == NAME
+    assert status_of(lan, id) == 200 and listed(minh) == []
+    assert remote().post(f"/api/shares/{id}").status_code == 401  # a link alone is not an account
+    share()
+    assert status_of(lan, id) == 404
+    share(access="link")
+    assert status_of(lan, id) == 404  # it has to be opened again
+
+
+def test_everyone_and_the_greater_right_counts(share):
+    share([(GUEST[0], "editor")], access="everyone")
+    assert listed(signed_in(GUEST)) == [(NAME, "editor", OWNER[0])]
+    assert listed(signed_in(OTHER)) == [(NAME, "viewer", OWNER[0])]
+
+
+def test_editor_replaces_the_document_and_viewer_does_not(share, server):  # noqa: F811
+    space = main.get_space(server.check(*OWNER))
+    space.pipeline.names.append("noi quy.docx")
+    (space.files / "noi quy.docx").write_bytes(docx("cu"))
+    body = {"people": [{"name": GUEST[0], "role": "editor"}, {"name": OTHER[0], "role": "viewer"}], "access": "restricted", "role": "viewer"}
+    reply = signed_in(OWNER).put("/api/documents/noi quy.docx/sharing", json=body).json()
+    id, new = reply["link"].split("?doc=")[1], docx("moi")
+    path, files = f"/api/documents?share={id}", {"file": ("noi quy.docx", new)}
+    assert signed_in(OTHER).post(path, files=files).status_code == 403
+    assert events(signed_in(GUEST).post(path, files=files))[-1]["document"]["share"] == id
+    assert (space.files / "noi quy.docx").read_bytes() == new
+    for path, method in ((f"/api/documents/noi quy.docx?share={id}", "DELETE"), (f"/api/documents/noi quy.docx/sharing?share={id}", "PUT")):
+        assert signed_in(GUEST).request(method, path, json={**body, "people": []} if method == "PUT" else None).status_code == 404
+    assert "noi quy.docx" in space.pipeline.names
+
+
+def test_editor_who_lost_the_right_while_waiting_changes_nothing(share, server, monkeypatch):  # noqa: F811
+    space = main.get_space(server.check(*OWNER))
+    space.pipeline.names.append("noi quy.docx")
+    (space.files / "noi quy.docx").write_bytes(b"cu")
+    shares, owner, lan = main.get_shares(), server.check(*OWNER), server.check(*GUEST)
+    id = shares.save(owner.id, "noi quy.docx", "restricted", "viewer", {lan.id: "editor"}).id
+
+    def revoked_meanwhile(_):
+        shares.save(owner.id, "noi quy.docx", "restricted", "viewer", {})
+    monkeypatch.setattr(main.probe, "problem", revoked_meanwhile)
+    got = events(signed_in(GUEST).post(f"/api/documents?share={id}", files={"file": ("noi quy.docx", docx())}))
+    assert got[-1]["type"] == "error" and (space.files / "noi quy.docx").read_bytes() == b"cu"
+
+
+def test_sharing_refuses_unknown_people_and_tells_guests_no_names(share, server):  # noqa: F811
+    share([("ai-do", "viewer")], status=400)
+    share([(OWNER[0], "viewer")], status=400)
+    main.get_space(server.check(*GUEST)).pipeline.names.append("cua lan.pdf")
+    (main.get_space(server.check(*GUEST)).files / "cua lan.pdf").write_bytes(PDF)
+    assert signed_in(GUEST).get("/api/documents/cua lan.pdf/sharing").json()["known"] == []
+    assert set(signed_in(OWNER).get(f"{PATH}/sharing").json()["known"]) == {GUEST[0], OTHER[0]}
+    assert signed_in(GUEST).get(f"{PATH}/sharing").status_code == 404
+
+
+def test_leaving_and_deleting_end_the_access(share, server):  # noqa: F811
+    lan, id = signed_in(GUEST), share([(GUEST[0], "viewer")])
+    lan.delete(f"/api/shares/{id}")
+    assert status_of(lan, id) == 404
+    id = share([(GUEST[0], "viewer")])
+    signed_in(OWNER).delete(PATH)
+    main.get_space(server.check(*OWNER)).pipeline.names.append(NAME)  # another document of that name later
+    assert status_of(lan, id) == 404 and listed(lan) == []
+
+
+def test_questions_about_a_shared_document(share, server):  # noqa: F811
+    lan, minh, id = signed_in(GUEST), signed_in(OTHER), share([(GUEST[0], "viewer")])
+    question = {"question": "Nghỉ mấy ngày?", "document": NAME}
     assert lan.post("/api/chat", json=question).status_code == 404
-    library = main.get_shared().pipeline
-    library.citations = [{"source": "quy che.pdf", "page": 1, "location": "Trang 1", "text": "Nghỉ 12 ngày mỗi năm."}]
-    got = events(lan.post("/api/chat", json={**question, "shared": True}))
-    assert got[-1]["sources"][0]["shared"] is True and library.asked["doc_name"] == "quy che.pdf"
+    assert minh.post("/api/chat", json={**question, "share": id}).status_code == 404
+    pipeline = main.get_space(server.check(*GUEST)).pipeline
+    pipeline.citations = [{"source": NAME, "page": 1, "location": "Trang 1", "text": "Nghỉ 12 ngày mỗi năm.", "share": id}]
+    got = events(lan.post("/api/chat", json={**question, "share": id}))
+    assert got[-1]["sources"][0]["share"] == id and pipeline.asked["share"] == id and pipeline.asked["doc_name"] == NAME
 
 
-def test_passages_of_both_places_are_told_apart(shared, server):  # noqa: F811
-    space = main.get_space(server.check(*GUEST))
-    citation = {"source": "a.pdf", "page": 1, "location": "Trang 1", "text": "x"}
-    sources = main.to_sources(space, [citation, {**citation, "shared": True}])
-    assert [s["shared"] for s in sources] == [False, True]
+# ------------------------------------------------------ long conversations
+def test_a_long_conversation_is_summarised_except_for_its_end(server):  # noqa: F811
+    lan, pipeline = signed_in(GUEST), main.get_space(server.check(*GUEST)).pipeline
+    turns = [{"role": r, "content": f"{i}{r} " + "x" * 1500} for i in range(3) for r in ("user", "assistant")]
+    got = events(lan.post("/api/chat", json={"question": "?", "history": turns, "summary": "- Ý cũ."}))
+    compacted = next(e for e in got if e["type"] == "compacted")
+    assert compacted["kept"] == 2 and got[-1]["type"] == "done"
+    assert pipeline.coordinator.research_agent.compacted == [{"role": "summary", "content": "- Ý cũ."}, *turns[:-2]]
+    assert pipeline.asked["chat_history"] == [{"role": "summary", "content": compacted["summary"]}, *turns[-2:]]
+
+
+def test_short_conversations_stay_word_for_word(server):  # noqa: F811
+    lan, pipeline = signed_in(GUEST), main.get_space(server.check(*GUEST)).pipeline
+    turns = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}] * 4
+    assert "compacted" not in [e["type"] for e in events(lan.post("/api/chat", json={"question": "?", "history": turns}))]
+    assert pipeline.asked["chat_history"] == turns
+    lan.put("/api/settings", json={**lan.get("/api/settings").json()["tuning"], "auto_compact": False})
+    events(lan.post("/api/chat", json={"question": "?", "history": turns}))
+    assert pipeline.asked["chat_history"] == turns[-6:]
+
+
+def test_a_failed_summary_does_not_cost_the_answer(server):  # noqa: F811
+    def broken(_):
+        raise ConnectionError
+    lan, pipeline = signed_in(GUEST), main.get_space(server.check(*GUEST)).pipeline
+    pipeline.coordinator.research_agent.compact = broken
+    turns = [{"role": "user", "content": "x" * 3000}, {"role": "assistant", "content": "y" * 3000}] * 4
+    assert events(lan.post("/api/chat", json={"question": "?", "history": turns}))[-1]["type"] == "done"
+    assert pipeline.asked["chat_history"] == turns[-6:]
 
 
 # ---------------------------------------------------------------- settings
@@ -109,12 +207,18 @@ def test_owner_sets_the_limits_and_guests_see_their_use(server):  # noqa: F811
     assert lan.put("/api/limits", json=new).status_code == 403
     assert owner.put("/api/limits", json=new).json() == new
     assert [lan.post("/api/chat", json={"question": "?"}).status_code for _ in range(2)] == [200, 429]
-    seen = lan.get("/api/settings").json()
-    assert seen["limits"] == new and seen["usage"]["questions"] == 1 and seen["computer"] is None
+    seen = lan.get("/api/usage").json()
+    assert seen["limits"] == new and seen["used"]["questions"] == 1 and seen["people"] is None
+    assert 0 < seen["resets"] - time.time() <= 25 * 3600
+    assert time.localtime(seen["resets"])[3:6] == (0, 0, 0)
+    assert lan.get("/api/settings").json()["computer"] is None
     owner.put("/api/limits", json={"questions": None, "uploads": None, "storage_mb": None})
     assert [lan.post("/api/chat", json={"question": "?"}).status_code for _ in range(3)] == [200] * 3
     lan.post("/api/documents", files={"file": ("a.docx", docx())})
-    assert owner.get("/api/settings").json()["usage"] is None
+    owner.post("/api/chat", json={"question": "?"})
+    seen = owner.get("/api/usage").json()
+    assert seen["used"]["questions"] == 1 and seen["limits"] == {"questions": None, "uploads": None, "storage_mb": None}
+    assert {p["name"]: p["questions"] for p in seen["people"]} == {GUEST[0]: 4, OTHER[0]: 0}
 
 
 def test_startup_is_switched_only_by_the_owner_at_the_computer(server, monkeypatch):  # noqa: F811

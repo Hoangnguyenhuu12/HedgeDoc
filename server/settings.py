@@ -16,9 +16,12 @@ class Tuning(BaseModel):
     coarse_k: int = Field(ge=10, le=60)
     semantic_share: float = Field(ge=0, le=1)
     chunk_size: int = Field(ge=600, le=2400)
+    # Longest history, in tokens, before its older part is replaced by a summary
+    auto_compact: bool
+    compact_at: int = Field(ge=500, le=3000)
 
     def for_question(self) -> Dict[str, Any]:
-        return self.model_dump(exclude={"top_k", "chunk_size"})
+        return self.model_dump(exclude={"top_k", "chunk_size", "auto_compact", "compact_at"})
 
 
 class Limits(BaseModel):
@@ -37,6 +40,8 @@ def default_tuning() -> Tuning:
         coarse_k=12,
         semantic_share=0.625,  # the engine's own weights, 0.5 to 0.3
         chunk_size=1200,
+        auto_compact=True,
+        compact_at=1500,
     )
 
 

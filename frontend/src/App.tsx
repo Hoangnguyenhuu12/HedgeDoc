@@ -1,8 +1,10 @@
 import { FilePlusIcon, PanelLeftOpenIcon, SquarePenIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FirstPassword, SignIn } from "@/components/account";
+import { FirstPassword, PasswordDialog, SignIn } from "@/components/account";
 import { ChatRuntime, Thread } from "@/components/chat/thread";
 import { DocumentPanel } from "@/components/document-panel";
+import { SettingsDialog } from "@/components/settings";
+import { ShareDialog } from "@/components/share-dialog";
 import { Sidebar } from "@/components/sidebar";
 import { Tip } from "@/components/tip";
 import { Button } from "@/components/ui/button";
@@ -14,6 +16,15 @@ import { addFiles, currentConversation, openConversation, start, useStore } from
 
 const ACCEPTED = ".pdf,.docx,.xlsx,.xls,.png,.jpg,.jpeg";
 const closePanel = () => useStore.setState({ panel: null });
+const closeWindow = () => useStore.setState({ open: null });
+
+function OpenWindow() {
+  const open = useStore((s) => s.open);
+  if (open?.what === "settings") return <SettingsDialog tab={open.tab} onClose={closeWindow} />;
+  if (open?.what === "password") return <PasswordDialog onClose={closeWindow} />;
+  if (open?.what === "sharing") return <ShareDialog doc={open.doc} onClose={closeWindow} />;
+  return null;
+}
 
 export default function App() {
   const user = useStore((s) => s.user);
@@ -137,6 +148,7 @@ function Workspace() {
           }}
         />
         <DropOverlay onDrop={add} />
+        <OpenWindow />
         <Toaster />
       </ChatRuntime>
     </TooltipProvider>

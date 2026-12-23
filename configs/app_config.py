@@ -31,7 +31,6 @@ class AppConfig:
         self.CHROMA_DIR = self.DATA_DIR / "chroma_db"
         self.ACCOUNTS_DB = self.DATA_DIR / "accounts.db"
         self.USERS_DIR = self.DATA_DIR / "users"  # one folder of documents per invited person
-        self.SHARED_DIR = self.DATA_DIR / "shared"  # documents the owner shares with everyone
         self.USER_DATA_DB = self.DATA_DIR / "userdata.db"  # settings and conversations
         self.BACKUP_DIR = Path(os.getenv("BACKUP_DIR") or Path.home() / "HedgeDoc Backups")
         self.BACKUPS_KEPT: int = max(int(os.getenv("BACKUPS_KEPT") or 7), 1)
@@ -45,6 +44,8 @@ class AppConfig:
         self.RAG_ENGINE_API_URL: Optional[str] = os.getenv("RAG_ENGINE_API_URL")
 
         # Use over the network: the HTTPS addresses of a tunnel to this computer, and limits per invited person
+        # The first address is the one in links to shared documents
+        self.PUBLIC_HOST = os.getenv("HEDGEDOC_PUBLIC_HOST", "").split(",")[0].strip().lower().removeprefix("https://").rstrip("/")
         self.PUBLIC_HOSTS = {
             h.strip().lower().removeprefix("https://").rstrip("/")
             for h in os.getenv("HEDGEDOC_PUBLIC_HOST", "").split(",") if h.strip()

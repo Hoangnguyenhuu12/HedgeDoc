@@ -73,6 +73,8 @@ def main() -> None:
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [address]).start()
     print(f"HedgeDoc: {address}  (đóng cửa sổ này để tắt)")
+    if config.PUBLIC_HOST:
+        print(f"Link cho người khác: https://{config.PUBLIC_HOST}")
     # Only this computer can connect. A tunnel on it says who the visitor is and whether they use HTTPS.
     uvicorn.run(
         app, host="127.0.0.1", port=args.port, log_level="warning",

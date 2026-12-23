@@ -18,9 +18,10 @@ export function Markdown({ children, className, cite }: Props) {
         remarkPlugins={PLUGINS}
         disallowedElements={NOT_ALLOWED}
         components={{
+          // In an answer a link shows where it really goes: a document may have put it there to mislead
           a: ({ node: _, href, ...props }) => {
             const index = cite && href?.match(/^#cite-(\d+)$/)?.[1];
-            return index ? cite(Number(index)) : <a href={href} target="_blank" rel="noreferrer" {...props} />;
+            return index ? cite(Number(index)) : <a target="_blank" rel="noreferrer" {...props} href={href}>{cite ? href : props.children}</a>;
           },
         }}
       >

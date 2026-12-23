@@ -4,13 +4,18 @@ export type Doc = {
   kind: "pdf" | "word" | "excel" | "image" | "other";
   has_original: boolean;
   has_pages: boolean;
-  /** In the library everyone can ask, not in the reader's own store. Missing in older conversations. */
-  shared?: boolean;
+  /** For a document of someone else: which share gives access to it. Missing in older conversations. */
+  share?: string | null;
+  role?: "owner" | "editor" | "viewer";
+  /** Whose document it is, if it is someone else's. */
+  host?: string | null;
+  /** Someone besides its owner can use it. */
+  is_shared?: boolean;
 };
 
-/** Enough to tell two documents apart: a name can be used once in each of the two places. */
-export type DocRef = Pick<Doc, "name" | "shared">;
-export const docKey = (doc: DocRef) => `${doc.shared ? "shared" : "own"}/${doc.name}`;
+/** Enough to tell two documents apart: other people may use the same name. */
+export type DocRef = Pick<Doc, "name" | "share">;
+export const docKey = (doc: DocRef) => `${doc.share ?? "own"}/${doc.name}`;
 
 /** A place in a document that an answer draws on. */
 export type Source = Doc & { page: number; location: string; texts: string[] };
@@ -21,12 +26,26 @@ export type IngestEvent =
   | { type: "error"; text: string };
 
 export type ChatEvent =
+  | { type: "compacting" }
+  | { type: "compacted"; summary: string; kept: number }
   | { type: "started" }
   | { type: "token"; text: string }
   | { type: "done"; sources: Source[]; followups: string[] }
   | { type: "error"; text: string };
 
 export type User = { id: string; /** Empty while HedgeDoc has no accounts */ name: string; owner: boolean; must_change: boolean };
+
+export type Amounts = { questions: number; uploads: number; storage_mb: number };
+export type Limits = { [K in keyof Amounts]: number | null };
+export type Usage = {
+  used: Amounts;
+  limits: Limits;
+  /** When the daily counts start again, in seconds */
+  resets: number;
+  /** For the owner of the computer: everyone else */
+  people: ({ name: string } & Amounts)[] | null;
+  guest_limits: Limits | null;
+};
 
 const OFFLINE = ["localhost", "127.0.0.1"].includes(location.hostname)
   ? "HedgeDoc đã tắt. Hãy mở lại HedgeDoc rồi thử lại."
@@ -38,7 +57,7 @@ export const session = { onEnd: () => {} };
 export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export const docUrl = (doc: DocRef, rest = "") =>
-  `/api/documents/${encodeURIComponent(doc.name)}${rest}${doc.shared ? "?shared=true" : ""}`;
+  `/api/documents/${encodeURIComponent(doc.name)}${rest}${doc.share ? `?share=${encodeURIComponent(doc.share)}` : ""}`;
 
 export async function api(path: string, options?: RequestInit): Promise<Response> {
   let response: Response;

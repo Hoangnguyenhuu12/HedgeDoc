@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 import { api, docKey, docUrl, events, isAbort, messageOf, postJson, putJson, session } from "./api";
-import type { ChatEvent, Doc, DocRef, IngestEvent, Source, User } from "./api";
+import type { ChatEvent, Doc, DocRef, IngestEvent, Source, Usage, User } from "./api";
 
 export type Message = {
   id: string;
@@ -10,19 +10,26 @@ export type Message = {
   state: "active" | "done" | "stopped" | "failed";
   /** True once the passages are found and the model is writing. */
   writing?: boolean;
+  compacting?: boolean;
   error?: string;
   sources?: Source[];
   followups?: string[];
   /** Questions only: the one document they were limited to. */
   document?: string;
-  shared?: boolean;
+  share?: string | null;
   scopeTitle?: string;
+  /** Questions only: what the model remembers of the turns before the last `kept` ones, once they were too long. */
+  summary?: string;
+  kept?: number;
 };
 
 /** The server keeps them, so they follow the account. The messages are fetched when one is opened. */
 export type Conversation = { id: string; title: string; updated: number; messages?: Message[] };
 
-export type Upload = { id: string; file: File; state: "waiting" | "active" | "finished" | "failed"; text: string };
+export type Upload = { id: string; file: File; state: "waiting" | "active" | "finished" | "failed"; text: string; /** A new version of this document of someone else */ share?: string | null };
+
+/** The window that is open over the page. */
+export type Open = { what: "settings"; tab: string } | { what: "password" } | { what: "sharing"; doc: Doc };
 
 export type Panel = { doc: Doc; source?: Source };
 
@@ -39,6 +46,8 @@ type State = {
   panel: Panel | null;
   problem: string | null;
   local: boolean;
+  open: Open | null;
+  usage: Usage | null;
 };
 
 const SESSION = "hedgedoc.session";
@@ -76,6 +85,8 @@ export const useStore = create<State>(() => ({
   panel: null,
   problem: null,
   local: false,
+  open: null,
+  usage: null,
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -154,7 +165,8 @@ export async function start() {
     set({ user, problem: null });
     if (!user || user.must_change) return;
     void checkStatus();
-    void loadDocuments();
+    void loadUsage();
+    void loadDocuments().then(openLink);
     await moveOldConversations();
     await loadConversations();
   } catch (error) {
@@ -186,6 +198,14 @@ session.onEnd = () => {
 };
 
 // -------------------------------------------------------------- status
+export async function loadUsage() {
+  try {
+    set({ usage: await (await api("/api/usage")).json() });
+  } catch {
+    // only a number at the side; what matters says so itself
+  }
+}
+
 export async function checkStatus(): Promise<boolean> {
   try {
     const { problem, local } = await (await api("/api/status")).json();
@@ -207,23 +227,35 @@ export async function loadDocuments() {
 }
 
 // ----------------------------------------------------------- documents
-/** The document as it is now: it may have been shared, or no longer be shared, since an answer named it. */
+/** The document as it is now: its rights may have changed since an answer named it. */
 export function currentDoc<T extends DocRef>(ref: T): Doc | T {
-  const named = get().documents?.filter((d) => d.name === ref.name) ?? [];
-  return named.find((d) => !!d.shared === !!ref.shared) ?? named[0] ?? ref;
+  return get().documents?.find((d) => docKey(d) === docKey(ref)) ?? ref;
 }
 
 export const scopeDoc = (s: State) => s.documents?.find((d) => docKey(d) === s.scope);
 
-export async function shareDocument(doc: Doc, shared: boolean) {
-  const moved: Doc = await (await putJson(docUrl({ name: doc.name }, "/sharing"), { shared })).json();
-  set((s) => ({
-    panel: s.panel && docKey(s.panel.doc) === docKey(doc) ? { ...s.panel, doc: moved } : s.panel,
-    scope: s.scope === docKey(doc) ? docKey(moved) : s.scope,
-    documents: s.documents?.map((d) => (docKey(d) === docKey(doc) ? moved : d)) ?? null,
-  }));
+/** Follows a link to a shared document, also when the person had to sign in first. */
+async function openLink() {
+  const id = new URLSearchParams(location.search).get("doc");
+  if (!id) return;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const doc: Doc = await (await postJson(`/api/shares/${encodeURIComponent(id)}`, {})).json();
+    await loadDocuments();
+    set({ panel: { doc: currentDoc(doc) as Doc } });
+  } catch (error) {
+    toast.error("Không mở được tài liệu", { description: messageOf(error) });
+  }
+}
+
+/** Takes someone else's document off one's own list. */
+export async function leaveDocument(doc: Doc) {
+  await api(`/api/shares/${encodeURIComponent(doc.share!)}`, { method: "DELETE" });
   await loadDocuments();
-  toast.success(shared ? `Mọi người đã hỏi được ${doc.title}` : `Chỉ còn bạn hỏi được ${doc.title}`);
+  const still = get().documents?.some((d) => docKey(d) === docKey(doc));
+  if (still) return void toast("Tài liệu này được chia sẻ với mọi người nên vẫn còn trong danh sách.");
+  set((s) => ({ panel: s.panel && docKey(s.panel.doc) === docKey(doc) ? null : s.panel }));
+  toast.success(`Đã bỏ ${doc.title} khỏi danh sách`);
 }
 
 const patchUpload = (id: string, change: Partial<Upload>) =>
@@ -232,8 +264,8 @@ const patchUpload = (id: string, change: Partial<Upload>) =>
 export const dismissUpload = (id: string) => set((s) => ({ uploads: s.uploads.filter((u) => u.id !== id) }));
 
 let uploading = false;
-export async function addFiles(files: Iterable<File>) {
-  const added = [...files].map((file): Upload => ({ id: newId(), file, state: "waiting", text: "Đang chờ…" }));
+export async function addFiles(files: Iterable<File>, share?: string | null) {
+  const added = [...files].map((file): Upload => ({ id: newId(), file, state: "waiting", text: "Đang chờ…", share }));
   if (!added.length) return;
   set((s) => ({ uploads: [...s.uploads, ...added] }));
   if (uploading) return;
@@ -243,19 +275,27 @@ export async function addFiles(files: Iterable<File>) {
   uploading = false;
 }
 
-export function retryUpload({ id, file }: Upload) {
+export function retryUpload({ id, file, share }: Upload) {
   dismissUpload(id);
-  void addFiles([file]);
+  void addFiles([file], share);
 }
 
-async function upload({ id, file }: Upload) {
-  const replaced = get().documents?.some((d) => d.name === file.name && (!d.shared || get().user?.owner));
+/** Puts a file in the place of a document. It takes over the name, so that answers and shares stay with it. */
+export function replaceDocument(doc: Doc, file: File) {
+  const ending = (name: string) => name.slice(name.lastIndexOf(".")).toLowerCase();
+  if (ending(file.name) !== ending(doc.name))
+    return void toast.error(`Bản mới phải là file ${ending(doc.name)}`);
+  void addFiles([new File([file], doc.name, { type: file.type })], doc.share);
+}
+
+async function upload({ id, file, share }: Upload) {
+  const replaced = get().documents?.some((d) => docKey(d) === docKey({ name: file.name, share }));
   patchUpload(id, { state: "active", text: "Đang tải lên…" });
   try {
     const body = new FormData();
     body.append("file", file);
     let done = false;
-    for await (const event of events<IngestEvent>(await api("/api/documents", { method: "POST", body }))) {
+    for await (const event of events<IngestEvent>(await api(`/api/documents${share ? `?share=${encodeURIComponent(share)}` : ""}`, { method: "POST", body }))) {
       if (event.type === "progress") patchUpload(id, { text: event.text });
       else if (event.type === "error") throw new Error(event.text);
       else {
@@ -275,6 +315,7 @@ async function upload({ id, file }: Upload) {
     patchUpload(id, { state: "failed", text: messageOf(error) });
     toast.error(`Không thêm được ${file.name}`, { description: messageOf(error) });
   }
+  void loadUsage();
 }
 
 export async function removeDocument(doc: Doc) {
@@ -345,13 +386,17 @@ export async function ask(question: string, document: Doc | null = scopeDoc(get(
   const earlier = existing?.messages ?? [];
   const conversation = existing ?? { id: newId(), title: titleOf(question), updated: 0 };
   const id = conversation.id;
-  const history = earlier
-    .filter((m) => m.content && m.state !== "failed")
-    .slice(-6)
+  const turns = earlier.filter((m) => m.content && m.state !== "failed");
+  // What was summarised before is sent as that summary
+  const from = turns.findLastIndex((m) => m.summary);
+  const summary = turns[from]?.summary ?? "";
+  const history = turns
+    .slice(from < 0 ? 0 : Math.max(0, from - turns[from].kept!))
+    .slice(-50)
     .map(({ role, content }) => ({ role, content }));
   const asked: Message = {
     id: newId(), role: "user", content: question, state: "done",
-    document: document?.name, shared: document?.shared, scopeTitle: document?.title,
+    document: document?.name, share: document?.share, scopeTitle: document?.title,
   };
   const reply: Message = { id: newId(), role: "assistant", content: "", state: "active" };
   set({
@@ -364,8 +409,9 @@ export async function ask(question: string, document: Doc | null = scopeDoc(get(
   });
   void save(id);
 
-  const patchReply = (change: Partial<Message>) =>
-    patchConversation(id, (c) => ({ ...c, messages: c.messages?.map((m) => (m.id === reply.id ? { ...m, ...change } : m)) }));
+  const patch = (message: Message, change: Partial<Message>) =>
+    patchConversation(id, (c) => ({ ...c, messages: c.messages?.map((m) => (m.id === message.id ? { ...m, ...change } : m)) }));
+  const patchReply = (change: Partial<Message>) => patch(reply, change);
   const controller = new AbortController();
   running.set(id, controller);
   let content = "";
@@ -375,9 +421,13 @@ export async function ask(question: string, document: Doc | null = scopeDoc(get(
   let outcome: Partial<Message>;
   try {
     let done: Partial<Message> | null = null;
-    const response = await postJson("/api/chat", { question, history, document: document?.name ?? null, shared: !!document?.shared }, controller.signal);
+    const response = await postJson("/api/chat", { question, history, summary, document: document?.name ?? null, share: document?.share ?? null }, controller.signal);
     for await (const event of events<ChatEvent>(response)) {
-      if (event.type === "started") patchReply({ writing: true });
+      if (event.type === "compacting") patchReply({ compacting: true });
+      else if (event.type === "compacted") {
+        patch(asked, { summary: event.summary, kept: event.kept });
+        patchReply({ compacting: false });
+      } else if (event.type === "started") patchReply({ writing: true, compacting: false });
       else if (event.type === "token") { content += event.text; show(); }
       else if (event.type === "error") throw new Error(event.text);
       else done = { state: "done", sources: event.sources, followups: event.followups };
@@ -391,12 +441,13 @@ export async function ask(question: string, document: Doc | null = scopeDoc(get(
   cancelAnimationFrame(frame);
   running.delete(id);
   patchReply({ ...outcome, content });
+  void loadUsage();
   await save(id);
 }
 
 /** The document a question was limited to; one deleted since is refused by the server. */
-const documentOf = ({ document, shared, scopeTitle }: Message) =>
-  document ? (currentDoc({ name: document, shared, title: scopeTitle ?? document }) as Doc) : null;
+const documentOf = ({ document, share, scopeTitle }: Message) =>
+  document ? (currentDoc({ name: document, share, title: scopeTitle ?? document }) as Doc) : null;
 
 /** Asks a suggested question in the document that the answer before it came from. */
 export function askFollowUp(question: string) {

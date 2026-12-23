@@ -120,6 +120,9 @@ class Accounts:
         with self._db() as db:
             return [self._user(r) for r in db.execute("SELECT * FROM users ORDER BY created")]
 
+    def get(self, user_id: str) -> Optional[User]:
+        return next((u for u in self.users() if u.id == user_id), None)
+
     def exist(self) -> bool:
         with self._db() as db:
             return db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None

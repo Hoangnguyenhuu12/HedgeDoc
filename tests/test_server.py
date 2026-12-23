@@ -3,6 +3,7 @@
 import io
 import json
 import zipfile
+from types import SimpleNamespace
 
 import httpx
 import pymupdf
@@ -14,21 +15,21 @@ from HedgeDoc.server import main
 
 
 class FakeRag:
-    """Stands in for the store: copying only has to add the name on the other side."""
-    def __init__(self, pipeline):
-        self.pipeline = pipeline
-        self.chunk_size = None
+    """Stands in for the store."""
+    def prepare(self, chunk_size, max_chunks, on_progress):
+        self.chunk_size, self.max_chunks = chunk_size, max_chunks
 
-    def set_chunk_size(self, size):
-        self.chunk_size = size
 
-    def copy_document(self, name, target):
-        target.pipeline.names.append(name)
+class FakeAgent:
+    def compact(self, turns):
+        self.compacted = turns
+        return "- Đang tìm hiểu ngày nghỉ phép."
 
 
 class FakePipeline:
     def __init__(self):
-        self.rag_client = FakeRag(self)
+        self.rag_client = FakeRag()
+        self.coordinator = SimpleNamespace(research_agent=FakeAgent())
         self.names = ["quy che.pdf", "bang.xlsx"]
         self.outcome = {"status": "success"}
         self.answer = iter(["Nghỉ ", "12 ngày mỗi năm."])
@@ -59,12 +60,8 @@ def pipeline(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "ACCOUNTS_DB", tmp_path / "db" / "accounts.db")
     monkeypatch.setattr(main, "_userdata", None)
     monkeypatch.setattr(config, "USER_DATA_DB", tmp_path / "db" / "userdata.db")
-    library = FakePipeline()
-    library.names = []
-    (tmp_path / "library").mkdir()
     monkeypatch.setattr(main, "_spaces", {
         "owner": main.Space(main.LOCAL_USER, tmp_path, fake),
-        "shared": main.Space(main.LIBRARY, tmp_path / "library", library, shared=True),
     })
     monkeypatch.setattr(main, "models_problem", lambda: None)
     with pymupdf.open() as pdf:
@@ -89,7 +86,7 @@ def docx(text=b"data"):
 
 def test_add_document_reports_progress_and_keeps_the_original(pipeline, tmp_path):
     got = events(client.post("/api/documents", files={"file": ("../../moi.docx", docx())}))
-    assert [e["type"] for e in got] == ["progress", "done"]
+    assert [e["type"] for e in got] == ["progress", "progress", "done"]
     assert (tmp_path / "moi.docx").is_file()
 
 

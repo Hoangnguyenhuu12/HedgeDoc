@@ -29,7 +29,6 @@ def server(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "ACCOUNTS_DB", tmp_path / "accounts.db")
     monkeypatch.setattr(config, "RAW_DOCS_DIR", tmp_path / "raw_docs")
     monkeypatch.setattr(config, "USERS_DIR", tmp_path / "users")
-    monkeypatch.setattr(config, "SHARED_DIR", tmp_path / "shared")
     monkeypatch.setattr(config, "USER_DATA_DB", tmp_path / "userdata.db")
     monkeypatch.setattr(config, "BACKUP_DIR", tmp_path / "backups")
     monkeypatch.setattr(main, "_userdata", None)
@@ -64,6 +63,7 @@ API = [
     ("GET", "/api/documents/a.pdf/text"), ("GET", "/api/documents/a.pdf/pages"), ("GET", "/api/documents/a.pdf/pages/1"),
     ("POST", "/api/documents/a.pdf/pages/1"), ("GET", "/api/documents/a.pdf/file"), ("POST", "/api/chat"),
     ("POST", "/api/password"), ("POST", "/api/logout"), ("PUT", "/api/documents/a.pdf/sharing"),
+    ("GET", "/api/documents/a.pdf/sharing"), ("POST", "/api/shares/x"), ("DELETE", "/api/shares/x"), ("GET", "/api/usage"),
     ("GET", "/api/conversations"), ("GET", f"/api/conversations/{ID}"), ("PUT", f"/api/conversations/{ID}"),
     ("DELETE", f"/api/conversations/{ID}"), ("GET", "/api/settings"), ("PUT", "/api/settings"),
     ("DELETE", "/api/settings"), ("PUT", "/api/limits"), ("POST", "/api/backup"), ("PUT", "/api/autostart"),
@@ -78,7 +78,7 @@ def test_strangers_get_nothing(server, method, path):
 
 def test_every_api_route_is_in_the_list_above():
     routes = {(m, r.path) for r in main.app.routes if getattr(r, "methods", None) for m in r.methods if m != "HEAD"}
-    tested = {(m, p.replace("a.pdf", "{name}").replace("/1", "/{number}").replace(ID, "{id}")) for m, p in API}
+    tested = {(m, p.replace("a.pdf", "{name}").replace("/1", "/{number}").replace(ID, "{id}").replace("shares/x", "shares/{id}")) for m, p in API}
     assert routes == tested | {("GET", "/api/me"), ("POST", "/api/login")}
 
 
@@ -143,7 +143,6 @@ def test_people_never_see_each_others_documents(server, tmp_path):
 def test_each_person_has_a_real_store_of_their_own(server, monkeypatch, tmp_path):
     monkeypatch.undo()
     monkeypatch.setattr(config, "USERS_DIR", tmp_path / "u")
-    monkeypatch.setattr(config, "SHARED_DIR", tmp_path / "shared")
     monkeypatch.setattr(config, "RAG_ENGINE_API_URL", "http://shared.example")
     monkeypatch.setattr(main, "_spaces", {})
     a, b = (main.get_space(main.User(i, i, owner=False)).pipeline.rag_client for i in ("a", "b"))

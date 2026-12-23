@@ -1,15 +1,14 @@
-import { ChevronsUpDownIcon, EyeIcon, EyeOffIcon, KeyRoundIcon, LogOutIcon, UserRoundIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EyeIcon, EyeOffIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useId, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { LogoMark } from "@/components/logo";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { AccountMenuContent, UsageRing } from "@/components/account-menu";
+import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/xevrion-loader-set";
 import { messageOf } from "@/lib/api";
-import { changePassword, signIn, signOut, useStore } from "@/lib/store";
+import { changePassword, signIn, useStore } from "@/lib/store";
 
 const field =
   "h-11 w-full rounded-xl border border-input bg-card px-3.5 text-base outline-none transition-colors focus-visible:border-muted-foreground focus-visible:ring-2 focus-visible:ring-ring";
@@ -128,39 +127,47 @@ export const FirstPassword = () => (
   </Screen>
 );
 
-/** The account in use, at the bottom of the sidebar. Nothing while HedgeDoc has no accounts. */
-export function AccountMenu({ className }: { className: string }) {
+/** The account in use, at the bottom of the sidebar, with everything that is about the person or the app. */
+export function AccountMenu() {
   const user = useStore((s) => s.user);
-  const [changing, setChanging] = useState(false);
-  if (!user?.name) return null;
+  if (!user) return null;
+  const name = user.name || "Chủ máy"; // HedgeDoc has no accounts yet
   return (
-    <>
+    <div className="flex items-center gap-1">
       <DropdownMenu>
-        <DropdownMenuTrigger className={className}>
-          <UserRoundIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{user.name}</span>
-          <ChevronsUpDownIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <DropdownMenuTrigger className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent">
+          <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-foreground text-sm font-medium text-background uppercase">
+            {name[0]}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-sm">
+            <span className="font-medium">{name}</span>
+            {user.name && <span className="text-muted-foreground"> · {user.owner ? "Admin" : "User"}</span>}
+          </span>
+          <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top" className="w-60 rounded-xl">
-          <DropdownMenuItem onSelect={() => setChanging(true)}><KeyRoundIcon /> Đổi mật khẩu</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => signOut().catch((e) => toast.error(messageOf(e)))}><LogOutIcon /> Đăng xuất</DropdownMenuItem>
-        </DropdownMenuContent>
+        <AccountMenuContent />
       </DropdownMenu>
-      <Dialog.Root open={changing} onOpenChange={setChanging}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
-          <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-sm -translate-1/2 space-y-5 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-none">
-            <div className="space-y-1.5">
-              <Dialog.Title className="text-lg font-semibold">Đổi mật khẩu</Dialog.Title>
-              <Dialog.Description className="text-sm leading-6 text-muted-foreground">
-                Các máy khác đang dùng tài khoản này sẽ bị đăng xuất.
-              </Dialog.Description>
-            </div>
-            <PasswordForm onDone={() => { setChanging(false); toast.success("Đã đổi mật khẩu"); }} />
-            <Dialog.Close asChild><Button variant="ghost" className="h-11 w-full rounded-xl">Để sau</Button></Dialog.Close>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </>
+      <UsageRing />
+    </div>
+  );
+}
+
+export function PasswordDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-sm -translate-1/2 space-y-5 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-none">
+          <div className="space-y-1.5">
+            <Dialog.Title className="text-lg font-semibold">Đổi mật khẩu</Dialog.Title>
+            <Dialog.Description className="text-sm leading-6 text-muted-foreground">
+              Các máy khác đang dùng tài khoản này sẽ bị đăng xuất.
+            </Dialog.Description>
+          </div>
+          <PasswordForm onDone={() => { onClose(); toast.success("Đã đổi mật khẩu"); }} />
+          <Dialog.Close asChild><Button variant="ghost" className="h-11 w-full rounded-xl">Để sau</Button></Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
