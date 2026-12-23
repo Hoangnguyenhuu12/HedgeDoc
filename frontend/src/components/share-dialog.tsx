@@ -1,31 +1,60 @@
-import { LinkIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, GlobeIcon, LinkIcon, LockIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SkeletonLines } from "@/components/ui/xevrion-loader-set";
-import { api, docUrl, messageOf, putJson, type Doc } from "@/lib/api";
+import { api, docUrl, messageOf, putJson, ROLES, type Doc, type Role } from "@/lib/api";
 import { loadDocuments, useStore } from "@/lib/store";
 
-type Role = "viewer" | "editor";
 type Access = "restricted" | "everyone" | "link";
 type Person = { name: string; role: Role; /** Has never signed in, so has no key for an encrypted document yet */ waiting?: boolean };
 type Sharing = { people: Person[]; access: Access; role: Role; link: string | null; known: string[] };
+type Choices<T extends string> = Record<T, { label: string; hint: string }>;
 
-const ACCESS: Record<Access, { label: string; hint: string }> = {
-  restricted: { label: "Chỉ những người ở trên", hint: "Không ai khác mở được, kể cả khi có link." },
-  link: { label: "Người có link", hint: "Ai có tài khoản HedgeDoc và mở link này thì dùng được." },
-  everyone: { label: "Mọi người trong HedgeDoc", hint: "Tài liệu hiện sẵn trong danh sách của mọi tài khoản." },
+const ACCESS: Choices<Access> = {
+  restricted: { label: "Hạn chế", hint: "Chỉ những người có quyền truy cập mới mở được" },
+  link: { label: "Bất kỳ ai có liên kết", hint: "Ai có tài khoản HedgeDoc và mở liên kết này đều dùng được" },
+  everyone: { label: "Mọi người trong HedgeDoc", hint: "Hiện sẵn trong danh sách tài liệu của mọi tài khoản" },
 };
-const box =
-  "h-10 min-w-0 rounded-lg border border-input bg-card px-2.5 text-base outline-none focus-visible:border-muted-foreground focus-visible:ring-2 focus-visible:ring-ring sm:text-sm";
+const ACCESS_ICONS: Record<Access, LucideIcon> = { restricted: LockIcon, link: GlobeIcon, everyone: UsersIcon };
+const circle = "grid size-9 shrink-0 place-items-center rounded-full";
 
-function RoleSelect({ label, value, onChange }: { label: string; value: Role; onChange: (role: Role) => void }) {
+/** Shows the choice in use; the others and what they mean are one click away. */
+function Picker<T extends string>({ label, value, choices, onChange, children }: {
+  label: string; value: T; choices: Choices<T>; onChange: (value: T) => void; /** More menu items */ children?: ReactNode;
+}) {
   return (
-    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as Role)} className={`${box} shrink-0`}>
-      <option value="viewer">Chỉ xem</option>
-      <option value="editor">Được sửa</option>
-    </select>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" aria-label={`${label}: ${choices[value].label}`} className="-mx-2 max-w-full has-[>svg]:px-2 pointer-coarse:h-11">
+          <span className="truncate">{choices[value].label}</span> <ChevronDownIcon className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-72 rounded-xl p-1.5">
+        {(Object.keys(choices) as T[]).map((key) => (
+          <DropdownMenuItem key={key} role="menuitemradio" aria-checked={key === value} onSelect={() => key !== value && onChange(key)}>
+            <CheckIcon className={key === value ? "" : "invisible"} />
+            <span>{choices[key].label}<span className="block text-xs text-muted-foreground">{choices[key].hint}</span></span>
+          </DropdownMenuItem>
+        ))}
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function PersonRow({ name, note, children }: { name: string; note?: string; children: ReactNode }) {
+  return (
+    <li className="flex min-h-11 items-center gap-3 text-sm">
+      <span aria-hidden className={`${circle} bg-foreground font-medium text-background uppercase`}>{name[0]}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium">{name}</span>
+        {note && <span className="block text-xs text-muted-foreground">{note}</span>}
+      </span>
+      {children}
+    </li>
   );
 }
 
@@ -34,18 +63,22 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [newRole, setNewRole] = useState<Role>("viewer");
   const names = useId();
-  const owner = useStore((s) => s.user?.owner);
+  const user = useStore((s) => s.user!);
+  const [typed, setTyped] = useState("");
+  const [newRole, setNewRole] = useState<Role>("viewer");
+  const [removed, setRemoved] = useState<Person | null>(null);
   const path = docUrl(doc, "/sharing");
   useEffect(() => {
     api(path).then((r) => r.json()).then(setSharing, (e) => setError(messageOf(e)));
   }, [path]);
 
   const save = async (change: Partial<Sharing>) => {
+    if (busy) return false;
     const { people, access, role } = { ...sharing!, ...change };
     setBusy(true);
     setError("");
+    setRemoved(null);
     try {
       setSharing(await (await putJson(path, { people, access, role })).json());
       void loadDocuments();
@@ -57,12 +90,16 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
       setBusy(false);
     }
   };
-  const add = async (e: FormEvent<HTMLFormElement>) => {
+  /** Takes one name or several, so a pasted list works too. */
+  const add = async (e: FormEvent) => {
     e.preventDefault();
-    const form = e.currentTarget;
-    const name = String(new FormData(form).get("person")).trim().toLowerCase();
-    const others = sharing!.people.filter((p) => p.name !== name);
-    if (name && (await save({ people: [...others, { name, role: newRole }] }))) form.reset();
+    const names = [...new Set(typed.toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+    const added = names.filter((name) => !sharing!.people.some((p) => p.name === name));
+    if (!added.length) setError(names.length ? `${names.join(", ")} đã có quyền truy cập.` : "");
+    else if (await save({ people: [...sharing!.people, ...added.map((name) => ({ name, role: newRole }))] })) setTyped("");
+  };
+  const remove = async (person: Person) => {
+    if (await save({ people: sharing!.people.filter((p) => p !== person) })) setRemoved(person);
   };
   const copy = async () => {
     // The link exists once the choices have been saved for the first time
@@ -70,11 +107,13 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
     if (!link) return;
     try {
       await navigator.clipboard.writeText(link);
-      toast.success("Đã sao chép link");
+      toast.success("Đã sao chép liên kết");
     } catch {
       toast.error("Trình duyệt không cho sao chép", { description: link });
     }
   };
+
+  const AccessIcon = ACCESS_ICONS[sharing?.access ?? "restricted"];
 
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
@@ -82,77 +121,83 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-md -translate-1/2 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-none"
+          aria-busy={busy}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg -translate-1/2 space-y-5 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-none"
         >
-          <div className="mb-5 flex items-start justify-between gap-3">
-            <Dialog.Title className="min-w-0 pt-1 text-lg leading-7 font-semibold break-words">Chia sẻ {doc.title}</Dialog.Title>
-            <Dialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="Đóng" className="-mt-0.5 -mr-3 shrink-0"><XIcon className="size-5" /></Button>
-            </Dialog.Close>
-          </div>
+          <Dialog.Title className="text-lg leading-7 font-semibold break-words">Chia sẻ “{doc.title}”</Dialog.Title>
           {!sharing && !error && <SkeletonLines label="Đang mở phần chia sẻ" className="w-full" />}
           {sharing && (
-            <fieldset disabled={busy} className="space-y-6">
-              <div className="space-y-3">
-                <form onSubmit={add} className="flex gap-2">
-                  <input
-                    name="person" list={names} required maxLength={64} autoCapitalize="none" autoComplete="off" spellCheck={false}
-                    placeholder="Tên đăng nhập" aria-label="Tên đăng nhập của người được chia sẻ" className={`${box} flex-1`}
-                  />
-                  <datalist id={names}>{sharing.known.map((n) => <option key={n} value={n} />)}</datalist>
-                  <RoleSelect label="Quyền của người mới" value={newRole} onChange={setNewRole} />
-                  <Button type="submit" className="h-10 shrink-0 rounded-lg">Thêm</Button>
-                </form>
-                {!!sharing.people.length && (
-                  <ul className="space-y-1.5">
-                    {sharing.people.map((p) => {
-                      const others = sharing.people.filter((o) => o !== p);
-                      return (
-                        <li key={p.name} className="flex items-center gap-2 text-sm">
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{p.name}</span>
-                            {p.waiting && <span className="block text-xs text-muted-foreground">Mở được sau khi họ đăng nhập lần đầu và bạn vào lại HedgeDoc</span>}
-                          </span>
-                          <RoleSelect
-                            label={`Quyền của ${p.name}`} value={p.role}
-                            onChange={(role) => void save({ people: sharing.people.map((o) => (o === p ? { ...p, role } : o)) })}
-                          />
-                          <Button variant="ghost" size="icon-sm" aria-label={`Bỏ ${p.name}`} onClick={() => void save({ people: others })}><XIcon /></Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-              <div className="space-y-2">
-                <h3 className="text-sm font-medium">Ai khác dùng được</h3>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Ai khác dùng được" value={sharing.access} className={`${box} flex-1`}
-                    onChange={(e) => void save({ access: e.target.value as Access })}
-                  >
-                    {(Object.keys(ACCESS) as Access[]).map((a) => <option key={a} value={a}>{ACCESS[a].label}</option>)}
-                  </select>
-                  {sharing.access !== "restricted" && (
-                    <RoleSelect label="Quyền của họ" value={sharing.role} onChange={(role) => void save({ role })} />
-                  )}
+            <form onSubmit={add}>
+              <input
+                list={names} value={typed} onChange={(e) => { setTyped(e.target.value); setError(""); }}
+                autoFocus={matchMedia("(pointer: fine)").matches} autoCapitalize="none" autoComplete="off" spellCheck={false}
+                placeholder="Thêm bằng tên đăng nhập" aria-label="Tên đăng nhập của những người được chia sẻ"
+                className="h-12 w-full rounded-lg border border-input bg-card px-3.5 text-base outline-none placeholder:text-muted-foreground focus-visible:border-muted-foreground focus-visible:ring-2 focus-visible:ring-ring sm:text-sm [&::-webkit-calendar-picker-indicator]:hidden!"
+              />
+              {/* Suggestions go on after a comma: each repeats the names before it */}
+              <datalist id={names}>
+                {sharing.known.filter((n) => !sharing.people.some((p) => p.name === n)).map((n) => <option key={n} value={typed.replace(/[^\s,;]*$/, "") + n} />)}
+              </datalist>
+              {typed.trim() && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="text-xs text-muted-foreground">Nhiều người: cách nhau bằng dấu phẩy</span>
+                  <div className="flex items-center justify-between gap-4 max-sm:w-full">
+                    <Picker label="Quyền của người mới" value={newRole} choices={ROLES} onChange={setNewRole} />
+                    <Button type="submit" size="sm" className="pointer-coarse:h-11">Thêm</Button>
+                  </div>
                 </div>
-                <p className="text-xs leading-5 text-muted-foreground">{ACCESS[sharing.access].hint}{sharing.access === "everyone" && !owner && " Chủ máy cũng đọc được."}</p>
-              </div>
-              <p className="border-t pt-4 text-xs leading-5 text-muted-foreground">
-                Chỉ xem: hỏi, mở và tải tài liệu. Được sửa: thêm quyền thay bằng bản mới. Chỉ bạn xóa được tài liệu và đổi phần chia sẻ.
-              </p>
-            </fieldset>
+              )}
+            </form>
           )}
-          {error && <p role="alert" className="mt-4 text-sm leading-6 text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm leading-6 text-destructive">{error}</p>}
           {sharing && (
-            <div className="mt-5 flex justify-between gap-2">
-              {sharing.link && (sharing.access !== "restricted" || sharing.people.length > 0)
-                ? <Button variant="outline" className="rounded-full" onClick={copy}><LinkIcon /> Sao chép link</Button>
-                : <span />}
-              <Dialog.Close asChild><Button className="rounded-full">Xong</Button></Dialog.Close>
+            <div className={`space-y-5 transition-opacity ${busy ? "opacity-60" : ""}`}>
+              <section>
+                <h3 className="mb-2 text-sm font-semibold">Những người có quyền truy cập</h3>
+                <ul className="space-y-1">
+                  <PersonRow name={user.name} note="Bạn"><span className="text-muted-foreground">Chủ sở hữu</span></PersonRow>
+                  {sharing.people.map((p) => (
+                    <PersonRow key={p.name} name={p.name} note={p.waiting ? "Mở được sau khi họ đăng nhập lần đầu và bạn vào lại HedgeDoc" : undefined}>
+                      <Picker
+                        label={`Quyền của ${p.name}`} value={p.role} choices={ROLES}
+                        onChange={(role) => void save({ people: sharing.people.map((o) => (o === p ? { ...p, role } : o)) })}
+                      >
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem className="pl-8" onSelect={() => void remove(p)}>Xóa quyền truy cập</DropdownMenuItem>
+                      </Picker>
+                    </PersonRow>
+                  ))}
+                </ul>
+                <p role="status" className="text-sm text-muted-foreground">
+                  {removed && (
+                    <>
+                      Đã xóa quyền của {removed.name}.{" "}
+                      <Button variant="link" className="px-1" onClick={() => void save({ people: [...sharing.people, removed] })}>Hoàn tác</Button>
+                    </>
+                  )}
+                </p>
+              </section>
+              <section>
+                <h3 className="mb-2 text-sm font-semibold">Quyền truy cập chung</h3>
+                <div className="flex items-center gap-3">
+                  <span aria-hidden className={`${circle} bg-muted`}><AccessIcon className="size-4" /></span>
+                  <div className="flex min-w-0 flex-1 flex-col items-start sm:flex-row sm:items-center sm:gap-3">
+                    <div className="min-w-0 flex-1">
+                      <Picker label="Quyền truy cập chung" value={sharing.access} choices={ACCESS} onChange={(access) => void save({ access })} />
+                      <p className="text-xs leading-5 text-muted-foreground">{ACCESS[sharing.access].hint}{sharing.access === "everyone" && !user.owner && ". Chủ máy cũng đọc được"}</p>
+                    </div>
+                    {sharing.access !== "restricted" && <Picker label="Quyền của họ" value={sharing.role} choices={ROLES} onChange={(role) => void save({ role })} />}
+                  </div>
+                </div>
+              </section>
             </div>
           )}
+          <div className="flex justify-end gap-2 pt-1">
+            {sharing?.link && (sharing.access !== "restricted" || sharing.people.length > 0) && (
+              <Button variant="outline" size="lg" className="mr-auto rounded-full" onClick={copy}><LinkIcon /> Sao chép liên kết</Button>
+            )}
+            <Dialog.Close asChild><Button size="lg" className="rounded-full">Xong</Button></Dialog.Close>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

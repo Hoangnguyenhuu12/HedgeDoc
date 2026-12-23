@@ -1,3 +1,10 @@
+export type Role = "viewer" | "editor";
+/** What someone may do with a document that is not theirs */
+export const ROLES: Record<Role, { label: string; hint: string }> = {
+  viewer: { label: "Người xem", hint: "Hỏi, mở và tải tài liệu" },
+  editor: { label: "Người chỉnh sửa", hint: "Thêm quyền thay bằng bản mới" },
+};
+
 export type Doc = {
   name: string;
   title: string;
@@ -6,7 +13,7 @@ export type Doc = {
   has_pages: boolean;
   /** For a document of someone else: which share gives access to it. Missing in older conversations. */
   share?: string | null;
-  role?: "owner" | "editor" | "viewer";
+  role?: "owner" | Role;
   /** Whose document it is, if it is someone else's. */
   host?: string | null;
   /** Someone besides its owner can use it. */

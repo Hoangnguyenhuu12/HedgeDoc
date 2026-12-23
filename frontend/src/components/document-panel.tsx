@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines, Spinner } from "@/components/ui/xevrion-loader-set";
-import { api, docKey, docUrl, isAbort, messageOf, postJson, type Doc } from "@/lib/api";
+import { api, docKey, docUrl, isAbort, messageOf, postJson, ROLES, type Doc } from "@/lib/api";
 import { ask, leaveDocument, removeDocument, replaceDocument, useStore, type Panel } from "@/lib/store";
 
 type Props = Panel & { onClose: () => void; /** The panel covers the chat, so using the chat closes it. */ covers: boolean };
@@ -23,7 +23,7 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
         <div className="min-w-0 flex-1 pt-1">
           <h2 ref={title} tabIndex={-1} className="truncate font-semibold outline-none">{doc.title}</h2>
           <p className="truncate text-sm text-muted-foreground">
-            {source?.location ?? (doc.host ? `${doc.host} chia sẻ · ${doc.role === "editor" ? "Được sửa" : "Chỉ xem"}` : doc.name)}
+            {source?.location ?? (doc.host ? `${doc.host} chia sẻ · ${ROLES[doc.role === "editor" ? "editor" : "viewer"].label}` : doc.name)}
           </p>
         </div>
         <Button variant="ghost" size="icon" aria-label="Đóng tài liệu" onClick={onClose}>
