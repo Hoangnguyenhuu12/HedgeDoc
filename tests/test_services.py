@@ -10,6 +10,8 @@ from HedgeDoc.services.quality_gate_client import QualityGateClient
 from HedgeDoc.services.ocr_client import OCRClient
 from HedgeDoc.services.rag_client import RAGClient
 
+pytestmark = pytest.mark.usefixtures("stand_in_models")
+
 
 @pytest.fixture
 def sample_pdf(tmp_path) -> Path:

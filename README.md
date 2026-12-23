@@ -194,7 +194,7 @@ cd ../..
 HedgeDoc\.venv\Scripts\python -m pytest HedgeDoc/tests
 ```
 
-Some tests call the configured models, so `.env` must point to ones that work.
+The tests need neither Ollama nor a `.env`. GitHub runs them on every push to `main` and on pull requests.
 
 ## Model credits
 

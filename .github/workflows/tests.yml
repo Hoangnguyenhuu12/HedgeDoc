@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python tests
+    runs-on: windows-latest # HedgeDoc is made for Windows
+    timeout-minutes: 20
+    steps:
+      # The engines are separate repositories, expected beside the HedgeDoc folder
+      - uses: actions/checkout@v7
+        with: { path: HedgeDoc }
+      - uses: actions/checkout@v7
+        with: { repository: Hoangnguyenhuu12/document-quality-gate, path: document-quality-gate }
+      - uses: actions/checkout@v7
+        with: { repository: Hoangnguyenhuu12/document-ocr-engine, path: document-ocr-engine }
+      - uses: actions/checkout@v7
+        with: { repository: Hoangnguyenhuu12/document-rag-engine, path: document-rag-engine }
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: "*/requirements.txt"
+      - run: pip install -r HedgeDoc/requirements.txt -r document-quality-gate/requirements.txt -r document-ocr-engine/requirements.txt -r document-rag-engine/requirements.txt
+      - run: python -m pytest HedgeDoc/tests
+
+  frontend:
+    name: Interface build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run: { working-directory: frontend }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build

@@ -8,6 +8,8 @@ import pymupdf as fitz
 
 from HedgeDoc.workflows.document_pipeline import DocumentPipelineOrchestrator
 
+pytestmark = pytest.mark.usefixtures("stand_in_models")
+
 
 @pytest.fixture
 def clean_pdf(tmp_path) -> Path:
