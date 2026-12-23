@@ -6,9 +6,10 @@ import { LogoMark } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { AccountMenuContent, UsageRing } from "@/components/account-menu";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Toaster } from "@/components/ui/sonner";
 import { Spinner } from "@/components/ui/xevrion-loader-set";
 import { messageOf } from "@/lib/api";
-import { changePassword, signIn, useStore } from "@/lib/store";
+import { changePassword, newRecoveryCode, signIn, useStore } from "@/lib/store";
 
 const field =
   "h-11 w-full rounded-xl border border-input bg-card px-3.5 text-base outline-none transition-colors focus-visible:border-muted-foreground focus-visible:ring-2 focus-visible:ring-ring";
@@ -101,29 +102,87 @@ export const SignIn = () => (
 
 function PasswordForm({ onDone }: { onDone?: () => void }) {
   const name = useStore((s) => s.user?.name);
+  const reset = useStore((s) => s.user?.needs_recovery);
+  const [startOver, setStartOver] = useState(false);
   const change = async (data: FormData) => {
     const next = String(data.get("new"));
     if (next !== data.get("again")) throw new Error("Hai lần gõ mật khẩu mới không giống nhau.");
-    await changePassword(String(data.get("current")), next);
+    await changePassword(String(data.get("current")), next, reset ? { recovery: String(data.get("recovery") ?? ""), start_over: startOver } : {});
     onDone?.();
   };
   return (
-    <Form submit="Đổi mật khẩu" action={change}>
+    <Form submit={startOver ? "Xóa hết và bắt đầu lại" : "Đổi mật khẩu"} action={change}>
       {/* Tells password managers which account this is */}
       <input type="text" name="username" autoComplete="username" value={name} readOnly hidden />
       <Field label="Mật khẩu hiện tại" name="current" type="password" autoComplete="current-password" maxLength={256} autoFocus />
+      {reset && !startOver && (
+        <Field
+          label="Mã khôi phục" name="recovery" type="text" autoComplete="off" maxLength={100}
+          hint="Mã 8 nhóm chữ và số bạn đã cất khi tạo tài khoản. Có mã này thì tài liệu và lịch sử cũ còn nguyên."
+        />
+      )}
       <Field
         label="Mật khẩu mới" name="new" type="password" autoComplete="new-password" minLength={10} maxLength={128}
         hint="Ít nhất 10 ký tự. Ghép vài từ không liên quan với nhau là vừa dễ nhớ vừa khó đoán."
       />
       <Field label="Gõ lại mật khẩu mới" name="again" type="password" autoComplete="new-password" maxLength={128} />
+      {reset && (
+        <label className="flex items-start gap-2.5 text-sm leading-6">
+          <input type="checkbox" checked={startOver} onChange={(e) => setStartOver(e.target.checked)} className="mt-1 size-4 shrink-0 accent-destructive" />
+          <span>Tôi không còn mã khôi phục. Xóa hết tài liệu và lịch sử cũ để dùng tài khoản trống, không lấy lại được.</span>
+        </label>
+      )}
     </Form>
   );
 }
 
-export const FirstPassword = () => (
-  <Screen title="Đặt mật khẩu của bạn" text="Bạn đang dùng mật khẩu tạm. Hãy đổi sang mật khẩu chỉ mình bạn biết để bắt đầu.">
-    <PasswordForm />
+export function FirstPassword() {
+  const reset = useStore((s) => s.user?.needs_recovery);
+  return (
+    <Screen
+      title="Đặt mật khẩu của bạn"
+      text={reset
+        ? "Chủ máy đã đặt lại mật khẩu của bạn. Tài liệu của bạn được mã hóa nên cần thêm mã khôi phục để mở lại."
+        : "Bạn đang dùng mật khẩu tạm. Hãy đổi sang mật khẩu chỉ mình bạn biết để bắt đầu."}
+    >
+      <PasswordForm />
+    </Screen>
+  );
+}
+
+function RecoveryCode({ code, onDone }: { code: string; onDone: () => void }) {
+  const [kept, setKept] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success("Đã sao chép mã khôi phục");
+    } catch {
+      toast.error("Trình duyệt không cho sao chép. Bạn hãy chép tay nhé.");
+    }
+  };
+  const groups = code.split("-");
+  return (
+    <div className="space-y-5">
+      <p className="rounded-xl border bg-card p-4 text-center font-mono text-lg leading-8 select-all">
+        {groups.slice(0, 4).join("-")}<br />{groups.slice(4).join("-")}
+      </p>
+      <Button type="button" variant="outline" className="h-11 w-full rounded-xl" onClick={copy}>Sao chép mã</Button>
+      <p className="text-sm leading-6 text-muted-foreground">
+        Hãy cất ở nơi khác máy này, như giấy hoặc trình quản lý mật khẩu. Nếu quên mật khẩu mà không còn mã, không ai mở lại được tài liệu của bạn, kể cả chủ máy.
+      </p>
+      <label className="flex items-center gap-2.5 text-sm">
+        <input type="checkbox" checked={kept} onChange={(e) => setKept(e.target.checked)} className="size-4 shrink-0 accent-foreground" />
+        Tôi đã cất mã này
+      </label>
+      <Button type="button" disabled={!kept} className="h-11 w-full rounded-xl" onClick={onDone}>Tiếp tục</Button>
+    </div>
+  );
+}
+
+export const KeepRecoveryCode = ({ code }: { code: string }) => (
+  <Screen title="Cất mã khôi phục" text="Tài liệu và lịch sử của bạn được mã hóa bằng mật khẩu. Mã này mở lại được chúng khi bạn quên mật khẩu, và chỉ hiện một lần.">
+    <RecoveryCode code={code} onDone={() => useStore.setState({ recovery: null })} />
+    <Toaster />
   </Screen>
 );
 
@@ -152,22 +211,47 @@ export function AccountMenu() {
   );
 }
 
-export function PasswordDialog({ onClose }: { onClose: () => void }) {
+function AccountDialog({ title, text, onClose, children }: { title: string; text: string; onClose: () => void; children: ReactNode }) {
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-sm -translate-1/2 space-y-5 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-none">
           <div className="space-y-1.5">
-            <Dialog.Title className="text-lg font-semibold">Đổi mật khẩu</Dialog.Title>
-            <Dialog.Description className="text-sm leading-6 text-muted-foreground">
-              Các máy khác đang dùng tài khoản này sẽ bị đăng xuất.
-            </Dialog.Description>
+            <Dialog.Title className="text-lg font-semibold">{title}</Dialog.Title>
+            <Dialog.Description className="text-sm leading-6 text-muted-foreground">{text}</Dialog.Description>
           </div>
-          <PasswordForm onDone={() => { onClose(); toast.success("Đã đổi mật khẩu"); }} />
-          <Dialog.Close asChild><Button variant="ghost" className="h-11 w-full rounded-xl">Để sau</Button></Dialog.Close>
+          {children}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+const Later = () => <Dialog.Close asChild><Button variant="ghost" className="h-11 w-full rounded-xl">Để sau</Button></Dialog.Close>;
+
+export const PasswordDialog = ({ onClose }: { onClose: () => void }) => (
+  <AccountDialog title="Đổi mật khẩu" text="Các máy khác đang dùng tài khoản này sẽ bị đăng xuất." onClose={onClose}>
+    <PasswordForm onDone={() => { onClose(); toast.success("Đã đổi mật khẩu"); }} />
+    <Later />
+  </AccountDialog>
+);
+
+export function RecoveryDialog({ onClose }: { onClose: () => void }) {
+  const [code, setCode] = useState("");
+  return (
+    <AccountDialog
+      title="Mã khôi phục" onClose={onClose}
+      text={code ? "Mã này chỉ hiện một lần." : "Mã mở lại tài liệu khi bạn quên mật khẩu. Tạo mã mới thì mã cũ hết dùng được."}
+    >
+      {code ? <RecoveryCode code={code} onDone={onClose} /> : (
+        <>
+          <Form submit="Tạo mã mới" action={async (data) => setCode(await newRecoveryCode(String(data.get("password"))))}>
+            <Field label="Mật khẩu" name="password" type="password" autoComplete="current-password" maxLength={256} autoFocus />
+          </Form>
+          <Later />
+        </>
+      )}
+    </AccountDialog>
   );
 }

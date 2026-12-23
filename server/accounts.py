@@ -1,6 +1,9 @@
 """
 Accounts, sessions and usage limits, kept in one SQLite file (data/accounts.db).
-Only hashes of passwords and session tokens are stored. Accounts are made on this computer
+Only hashes of passwords and session tokens are stored. Each account also has a secret key that opens
+its documents (vault.py) and conversations. It is stored only locked: with the password, with a
+recovery code that is shown once, and with the token of each session. Whoever has just this file, or
+resets a password, cannot get at it. Accounts are made on this computer
 with scripts/manage_accounts.py: there is no way to sign up over the network.
 """
 
@@ -14,9 +17,11 @@ import time
 import unicodedata
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterator, List, Optional
+
+from HedgeDoc.server import sealing
 
 SESSION_IDLE = 7 * 86400  # signed out after a week without use
 SESSION_MAX = 30 * 86400
@@ -36,6 +41,8 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON users(owner) WHERE owner = 1;
 CREATE TABLE IF NOT EXISTS sessions(
     token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS keys(
+    user_id TEXT PRIMARY KEY, public BLOB NOT NULL, salt BLOB NOT NULL, by_password BLOB, by_recovery BLOB);
 CREATE TABLE IF NOT EXISTS usage(
     user_id TEXT, day TEXT, kind TEXT, count INTEGER NOT NULL, PRIMARY KEY(user_id, day, kind));
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, time REAL NOT NULL, name TEXT, ip TEXT, event TEXT NOT NULL);
@@ -49,6 +56,14 @@ class User:
     owner: bool
     must_change: bool = False
     locked: bool = False
+    needs_recovery: bool = False  # the password was reset, so only the recovery code still opens the key
+    key: Optional[bytes] = field(default=None, repr=False, compare=False)
+    recovery: Optional[str] = field(default=None, repr=False, compare=False)  # only when it was just made
+
+    @property
+    def sealed(self) -> bool:
+        """Everyone's documents and conversations are encrypted, except those of the owner of the computer."""
+        return not self.owner
 
 
 def hash_password(password: str) -> str:
@@ -92,6 +107,19 @@ def name_problem(name: str) -> Optional[str]:
     return None
 
 
+# No letters or digits that look alike
+LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def new_code(groups: int) -> str:
+    return "-".join("".join(secrets.choice(LETTERS) for _ in range(4)) for _ in range(groups))
+
+
+def _key_from_code(code: str) -> bytes:
+    """Eight groups are 158 random bits: too many to guess, so this need not be slow."""
+    return sealing.derive(re.sub(r"[^a-z0-9]", "", code.lower()).encode(), "recovery code")
+
+
 class Accounts:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -99,6 +127,8 @@ class Accounts:
         with self._db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            if "key" not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:
+                db.execute("ALTER TABLE sessions ADD COLUMN key BLOB")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -147,8 +177,13 @@ class Accounts:
             raise ValueError("Tên đăng nhập này đã có người dùng.")
         return user
 
-    def set_password(self, user_id: str, password: str, must_change: bool = False, keep: Optional[str] = None) -> None:
-        """Signs the account out everywhere, except in the session whose token is given in `keep`."""
+    def set_password(
+        self, user_id: str, password: str, must_change: bool = False, keep: Optional[str] = None, key: Optional[bytes] = None
+    ) -> None:
+        """
+        Signs the account out everywhere, except in the session whose token is given in `keep`.
+        Without `key`, the key of the account can only be opened with the recovery code afterwards.
+        """
         password = clean_password(password)
         with self._db() as db:
             row = db.execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
@@ -161,6 +196,16 @@ class Accounts:
         with self._db() as db:
             db.execute("UPDATE users SET password=?, must_change=? WHERE id=?", (hashed, must_change, user_id))
             db.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user_id, self._digest(keep or "")))
+            db.execute("UPDATE keys SET by_password=NULL WHERE user_id=?", (user_id,))
+            db.execute("UPDATE sessions SET key=NULL WHERE user_id=?", (user_id,))
+            if key:
+                salt = secrets.token_bytes(16)
+                db.execute(
+                    "UPDATE keys SET salt=?, by_password=? WHERE user_id=?",
+                    (salt, sealing.seal(self._password_key(password, salt), key, user_id), user_id)
+                )
+        if key and keep:
+            self.remember_key(keep, key)
 
     def lock(self, user_id: str, locked: bool) -> None:
         with self._db() as db:
@@ -169,11 +214,77 @@ class Accounts:
                 db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
 
     def check(self, name: str, password: str) -> Optional[User]:
-        """The account, if the password is right and it is not locked. Never says which was wrong."""
+        """
+        The account with its key, if the password is right and it is not locked. Never says which was wrong.
+        The key is made here the first time; not with a temporary password, which someone else knows.
+        """
         with self._db() as db:
             row = db.execute("SELECT * FROM users WHERE name=?", (name.strip().lower(),)).fetchone()
         right = password_matches(clean_password(password), row["password"] if row else _NOBODY)
-        return self._user(row) if row and right and not row["locked"] else None
+        if not (row and right) or row["locked"]:
+            return None
+        user = self._user(row)
+        return replace(user, needs_recovery=self._has_key(user.id)) if user.must_change else self._unlock(user, clean_password(password))
+
+    # --------------------------------------------------------------- keys
+    @staticmethod
+    def _password_key(password: str, salt: bytes) -> bytes:
+        # Another salt than that of the hash beside it, which would otherwise be this key
+        with _hashing:
+            return sealing.key_from_password(password, salt, SCRYPT)
+
+    def _has_key(self, user_id: str) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM keys WHERE user_id=?", (user_id,)).fetchone() is not None
+
+    def _unlock(self, user: User, password: str) -> User:
+        with self._db() as db:
+            row = db.execute("SELECT * FROM keys WHERE user_id=?", (user.id,)).fetchone()
+        if row and row["by_password"]:
+            key = sealing.unseal(self._password_key(password, row["salt"]), row["by_password"], user.id)
+            if key:
+                return replace(user, key=key)
+        if row and user.sealed:
+            return replace(user, needs_recovery=True, must_change=True)
+        # The owner's own documents need no key: a new one loses nothing, and what others share comes again
+        key, salt, code = sealing.new_key(), secrets.token_bytes(16), new_code(8)
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO keys VALUES(?,?,?,?,?)", (
+                user.id, sealing.public_of(key), salt, sealing.seal(self._password_key(password, salt), key, user.id),
+                sealing.seal(_key_from_code(code), key, user.id) if user.sealed else None
+            ))
+        return replace(user, key=key, recovery=code if user.sealed else None)
+
+    def recover(self, user_id: str, code: str) -> Optional[bytes]:
+        with self._db() as db:
+            row = db.execute("SELECT by_recovery FROM keys WHERE user_id=?", (user_id,)).fetchone()
+        return sealing.unseal(_key_from_code(code), row["by_recovery"], user_id) if row and row["by_recovery"] else None
+
+    def new_recovery(self, user: User) -> str:
+        """The code before this one stops working."""
+        code = new_code(8)
+        with self._db() as db:
+            db.execute("UPDATE keys SET by_recovery=? WHERE user_id=?", (sealing.seal(_key_from_code(code), user.key, user.id), user.id))
+        return code
+
+    def forget_key(self, user_id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM keys WHERE user_id=?", (user_id,))
+
+    def public_keys(self) -> Dict[str, bytes]:
+        """Of everyone who has signed in with a password of their own."""
+        with self._db() as db:
+            return {r["user_id"]: r["public"] for r in db.execute("SELECT user_id, public FROM keys")}
+
+    def remember_key(self, token: str, key: bytes) -> None:
+        """Locked with the token, which only the browser has: signing in again after a restart is not needed."""
+        digest = self._digest(token)
+        with self._db() as db:
+            db.execute("UPDATE sessions SET key=? WHERE token=?", (sealing.seal(self._token_key(token), key, digest), digest))
+
+    @staticmethod
+    def _token_key(token: str) -> bytes:
+        return sealing.derive(token.encode(), "session")
 
     # ----------------------------------------------------------- sessions
     @staticmethod
@@ -184,7 +295,9 @@ class Accounts:
         token, now = secrets.token_urlsafe(32), time.time()
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE seen<? OR created<?", (now - SESSION_IDLE, now - SESSION_MAX))
-            db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (self._digest(token), user.id, now, now))
+            db.execute("INSERT INTO sessions(token, user_id, created, seen) VALUES(?,?,?,?)", (self._digest(token), user.id, now, now))
+        if user.key:
+            self.remember_key(token, user.key)
         return token
 
     def session_user(self, token: Optional[str]) -> Optional[User]:
@@ -193,13 +306,24 @@ class Accounts:
         digest, now = self._digest(token), time.time()
         with self._db() as db:
             row = db.execute(
-                "SELECT users.*, sessions.seen FROM sessions JOIN users ON users.id=sessions.user_id "
+                "SELECT users.*, sessions.seen, sessions.key FROM sessions JOIN users ON users.id=sessions.user_id "
                 "WHERE token=? AND seen>? AND sessions.created>? AND locked=0",
                 (digest, now - SESSION_IDLE, now - SESSION_MAX),
             ).fetchone()
             if row and now - row["seen"] > 3600:
                 db.execute("UPDATE sessions SET seen=? WHERE token=?", (now, digest))
-        return self._user(row) if row else None
+        if row is None:
+            return None
+        user = self._user(row)
+        if user.must_change:
+            return replace(user, needs_recovery=self._has_key(user.id))
+        key = row["key"] and sealing.unseal(self._token_key(token), row["key"], digest)
+        if key is None:
+            with self._db() as db:
+                lost = db.execute("SELECT 1 FROM keys WHERE user_id=? AND by_password IS NULL", (user.id,)).fetchone()
+            # A session from before there were keys ends here: signing in once makes one
+            return replace(user, needs_recovery=True, must_change=True) if lost and user.sealed else None
+        return replace(user, key=key)
 
     def close_session(self, token: Optional[str]) -> None:
         with self._db() as db:

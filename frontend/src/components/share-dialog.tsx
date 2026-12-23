@@ -5,11 +5,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/xevrion-loader-set";
 import { api, docUrl, messageOf, putJson, type Doc } from "@/lib/api";
-import { loadDocuments } from "@/lib/store";
+import { loadDocuments, useStore } from "@/lib/store";
 
 type Role = "viewer" | "editor";
 type Access = "restricted" | "everyone" | "link";
-type Sharing = { people: { name: string; role: Role }[]; access: Access; role: Role; link: string | null; known: string[] };
+type Person = { name: string; role: Role; /** Has never signed in, so has no key for an encrypted document yet */ waiting?: boolean };
+type Sharing = { people: Person[]; access: Access; role: Role; link: string | null; known: string[] };
 
 const ACCESS: Record<Access, { label: string; hint: string }> = {
   restricted: { label: "Chỉ những người ở trên", hint: "Không ai khác mở được, kể cả khi có link." },
@@ -35,6 +36,7 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
   const [busy, setBusy] = useState(false);
   const [newRole, setNewRole] = useState<Role>("viewer");
   const names = useId();
+  const owner = useStore((s) => s.user?.owner);
   const path = docUrl(doc, "/sharing");
   useEffect(() => {
     api(path).then((r) => r.json()).then(setSharing, (e) => setError(messageOf(e)));
@@ -107,7 +109,10 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
                       const others = sharing.people.filter((o) => o !== p);
                       return (
                         <li key={p.name} className="flex items-center gap-2 text-sm">
-                          <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate">{p.name}</span>
+                            {p.waiting && <span className="block text-xs text-muted-foreground">Mở được sau khi họ đăng nhập lần đầu và bạn vào lại HedgeDoc</span>}
+                          </span>
                           <RoleSelect
                             label={`Quyền của ${p.name}`} value={p.role}
                             onChange={(role) => void save({ people: sharing.people.map((o) => (o === p ? { ...p, role } : o)) })}
@@ -132,7 +137,7 @@ export function ShareDialog({ doc, onClose }: { doc: Doc; onClose: () => void })
                     <RoleSelect label="Quyền của họ" value={sharing.role} onChange={(role) => void save({ role })} />
                   )}
                 </div>
-                <p className="text-xs leading-5 text-muted-foreground">{ACCESS[sharing.access].hint}</p>
+                <p className="text-xs leading-5 text-muted-foreground">{ACCESS[sharing.access].hint}{sharing.access === "everyone" && !owner && " Chủ máy cũng đọc được."}</p>
               </div>
               <p className="border-t pt-4 text-xs leading-5 text-muted-foreground">
                 Chỉ xem: hỏi, mở và tải tài liệu. Được sửa: thêm quyền thay bằng bản mới. Chỉ bạn xóa được tài liệu và đổi phần chia sẻ.

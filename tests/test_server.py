@@ -17,7 +17,21 @@ from HedgeDoc.server import main
 class FakeRag:
     """Stands in for the store."""
     def prepare(self, chunk_size, max_chunks, on_progress):
-        self.chunk_size, self.max_chunks = chunk_size, max_chunks
+        FakeRag.prepared = chunk_size
+
+    def export_document(self, name):
+        return b"passages of " + name.encode()
+
+    def import_document(self, name, data):
+        self.imported = {**getattr(self, "imported", {}), name: data}
+        return True
+
+    def delete_document(self, name):
+        del self.imported[name]
+        return True
+
+    def get_document_sections(self, name):
+        return [{"location": "Trang 1", "text": self.imported[name].decode()}]
 
 
 class FakeAgent:
@@ -28,7 +42,7 @@ class FakeAgent:
 
 class FakePipeline:
     def __init__(self):
-        self.rag_client = FakeRag()
+        self.rag_client, self.quality_client, self.ocr_client = FakeRag(), None, None
         self.coordinator = SimpleNamespace(research_agent=FakeAgent())
         self.names = ["quy che.pdf", "bang.xlsx"]
         self.outcome = {"status": "success"}

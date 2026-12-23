@@ -25,6 +25,7 @@ HedgeDoc reads PDF, Word, Excel and scanned documents, finds the passages that m
 - **Answers with sources.** One click opens the page or section behind an answer.
 - **Sharing per document.** Share with chosen people, with anyone who has the link, or with everyone; view only or edit.
 - **Private by default.** Each account has its own documents and its own history, on every device.
+- **Encrypted for guests.** What invited people add is encrypted with their password, so the admin cannot open it.
 - **Long conversations stay fast.** Older messages are summarised for the model automatically and stay readable for you.
 - **Usage at a glance.** A ring shows how much of the daily quota is used and when it resets.
 - **Daily backups.** One zip file holds everything and can be restored with a double-click.
@@ -87,7 +88,7 @@ The [samples](samples) folder has three documents to try. OCR of scans needs a T
 
 ## Inviting other people
 
-1. Double-click **Manage Accounts.bat**. The first account is the admin and keeps the existing documents. Then add one account per person.
+1. Double-click **Manage Accounts.bat**. The first account is the admin and keeps the existing documents. Then add one account per person. At their first sign-in, people choose their own password and get a recovery code, which they should keep somewhere safe.
 2. Open an HTTPS tunnel to the computer. With [Tailscale](https://tailscale.com/docs/features/tailscale-serve), only invited people can reach the address:
 
    ```bash
@@ -128,7 +129,7 @@ Each person's answer settings affect only their own questions. The admin also se
 
 ## Backups
 
-While HedgeDoc runs, it makes one backup a day and keeps the newest seven in `HedgeDoc Backups` in your user folder. Set `BACKUP_DIR` in `.env` to use another disk, which also protects against a disk failure. Backups are not encrypted, so keep them somewhere private.
+While HedgeDoc runs, it makes one backup a day and keeps the newest seven in `HedgeDoc Backups` in your user folder. Set `BACKUP_DIR` in `.env` to use another disk, which also protects against a disk failure. Guests' documents and history stay encrypted in them. The admin's do not, so keep backups somewhere private.
 
 To restore one, close HedgeDoc and double-click **Restore Backup.bat**. The current data is kept in a separate folder.
 
@@ -136,12 +137,28 @@ To restore one, close HedgeDoc and double-click **Restore Backup.bat**. The curr
 
 - No sign-up page. Passwords are hashed with scrypt, session tokens with SHA-256, and sessions end after 7 days without use.
 - Five wrong passwords lock sign-in for 15 minutes. New people must replace their temporary password.
-- Stores are separate for each person, and a share opens only that one document. The owner of the computer can still open the files on disk.
+- Guests' documents, file names, search index and history are encrypted on disk (AES-256-GCM); see below.
+- Stores are separate for each person, and a share opens only that one document. The admin's own documents are stored as plain files.
 - Link sharing still requires an account. Turning it off ends access at once.
 - New files are opened first in a separate process with limits on time and memory, which stops archive bombs and oversized images.
 - Common wordings of commands hidden in documents are removed before the model reads them. This does not catch every wording, so check the source of important answers.
 - Other devices are accepted only over HTTPS and at the address in `HEDGEDOC_PUBLIC_HOST`.
 - `data/` and `.env` are never committed.
+
+### What the admin can and cannot see
+
+Every guest has a key that opens only with their password or their recovery code. Neither is stored, so opening the data folder, a backup or resetting the password does not reveal their documents.
+
+| Situation | Result |
+| --- | --- |
+| Password forgotten, recovery code kept | The admin resets the password, and the code opens everything again |
+| Password and recovery code both lost | The documents are gone for good; the account starts again empty |
+| Shared with chosen people or by link | Only those people, or whoever has the whole link, can open the document |
+| Shared with everyone | The admin is one of them and can read it |
+
+This has limits. The model runs on the admin's computer, so text is decrypted in its memory while a guest uses it, and a file is briefly unencrypted in the temporary folder while it is being added. Someone who changes the program or watches its memory could read documents in use. Account names, sizes, times and who shares with whom are not encrypted. Invite people only to a computer whose owner they trust.
+
+Documents that guests added before this was introduced are not converted; they have to be added again.
 
 ## Project structure
 

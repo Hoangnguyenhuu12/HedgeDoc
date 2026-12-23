@@ -4,17 +4,26 @@ import io
 import threading
 import zipfile
 
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
 from HedgeDoc.configs.app_config import config
 from HedgeDoc.server import accounts as accounts_module
-from HedgeDoc.server import main
+from HedgeDoc.server import main, spaces
 from HedgeDoc.server.accounts import Accounts, RateLimit
 from HedgeDoc.tests.test_server import FakePipeline, events
 
+
+def one_page(text):
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), text)
+        return pdf.tobytes()
+
+
 OWNER, GUEST, OTHER = ("chu", "song xanh nui cao"), ("lan", "may bay giay 42"), ("minh", "ca phe sua da 7")
 HOST = "may-toi.example.ts.net"
+PDF = one_page("Annual leave is 12 days per year")
 TUNNEL = {"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https"}
 
 
@@ -25,7 +34,8 @@ def server(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "_accounts", None)
     monkeypatch.setattr(main, "_spaces", {})
     monkeypatch.setattr(main, "models_problem", lambda: None)
-    monkeypatch.setattr(main, "DocumentPipelineOrchestrator", lambda **_: FakePipeline())
+    for module in (main, spaces):
+        monkeypatch.setattr(module, "DocumentPipelineOrchestrator", lambda **_: FakePipeline())
     monkeypatch.setattr(config, "ACCOUNTS_DB", tmp_path / "accounts.db")
     monkeypatch.setattr(config, "RAW_DOCS_DIR", tmp_path / "raw_docs")
     monkeypatch.setattr(config, "USERS_DIR", tmp_path / "users")
@@ -50,6 +60,13 @@ def signed_in(who):
     return client
 
 
+def give(client, name, data):
+    """Adds a document through the interface."""
+    got = events(client.post("/api/documents", files={"file": (name, data)}))
+    assert got[-1]["type"] == "done", got
+    return got[-1]["document"]
+
+
 def remote():
     """A browser on another computer. The proxy layer of uvicorn is what turns the headers into address and scheme."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -62,7 +79,7 @@ API = [
     ("GET", "/api/status"), ("GET", "/api/documents"), ("POST", "/api/documents"), ("DELETE", "/api/documents/a.pdf"),
     ("GET", "/api/documents/a.pdf/text"), ("GET", "/api/documents/a.pdf/pages"), ("GET", "/api/documents/a.pdf/pages/1"),
     ("POST", "/api/documents/a.pdf/pages/1"), ("GET", "/api/documents/a.pdf/file"), ("POST", "/api/chat"),
-    ("POST", "/api/password"), ("POST", "/api/logout"), ("PUT", "/api/documents/a.pdf/sharing"),
+    ("POST", "/api/password"), ("POST", "/api/recovery"), ("POST", "/api/logout"), ("PUT", "/api/documents/a.pdf/sharing"),
     ("GET", "/api/documents/a.pdf/sharing"), ("POST", "/api/shares/x"), ("DELETE", "/api/shares/x"), ("GET", "/api/usage"),
     ("GET", "/api/conversations"), ("GET", f"/api/conversations/{ID}"), ("PUT", f"/api/conversations/{ID}"),
     ("DELETE", f"/api/conversations/{ID}"), ("GET", "/api/settings"), ("PUT", "/api/settings"),
@@ -125,10 +142,8 @@ def test_strangers_cannot_lock_the_owner_out_of_this_computer(server, monkeypatc
 
 def test_people_never_see_each_others_documents(server, tmp_path):
     lan, minh, owner = signed_in(GUEST), signed_in(OTHER), signed_in(OWNER)
-    pdf = b"%PDF-1.4 bi mat cua lan"
-    main.get_space(server.check(*GUEST)).pipeline.names.append("rieng.pdf")
-    folder = main.get_space(server.check(*GUEST)).files
-    (folder / "rieng.pdf").write_bytes(pdf)
+    pdf = PDF
+    give(lan, "rieng.pdf", pdf)
     assert lan.get("/api/documents/rieng.pdf/file").content == pdf
     for other in (minh, owner):
         assert "rieng.pdf" not in [d["name"] for d in other.get("/api/documents").json()]
@@ -137,16 +152,20 @@ def test_people_never_see_each_others_documents(server, tmp_path):
         assert other.delete("/api/documents/rieng.pdf").status_code == 404
         assert other.post("/api/chat", json={"question": "?", "document": "rieng.pdf"}).status_code == 404
     assert lan.delete("/api/documents/rieng.pdf").json() == {"ok": True}
-    assert not (folder / "rieng.pdf").exists()
+    assert lan.get("/api/documents/rieng.pdf/file").status_code == 404
+    assert not [p for p in (tmp_path / "users").rglob("*") if p.is_file()]
 
 
 def test_each_person_has_a_real_store_of_their_own(server, monkeypatch, tmp_path):
+    lan, minh = server.check(*GUEST), server.check(*OTHER)
     monkeypatch.undo()
     monkeypatch.setattr(config, "USERS_DIR", tmp_path / "u")
+    monkeypatch.setattr(config, "USER_DATA_DB", tmp_path / "u.db")
+    monkeypatch.setattr(main, "_userdata", None)
     monkeypatch.setattr(config, "RAG_ENGINE_API_URL", "http://shared.example")
     monkeypatch.setattr(main, "_spaces", {})
-    a, b = (main.get_space(main.User(i, i, owner=False)).pipeline.rag_client for i in ("a", "b"))
-    assert a.api_url is None and a.store_dir != b.store_dir and tmp_path in a.store_dir.parents
+    a, b = (main.get_space(who).pipeline.rag_client for who in (lan, minh))
+    assert a is not b and a.api_url is None and a.in_memory and b.in_memory
 
 
 def test_locked_accounts_and_new_passwords_end_sessions(server):

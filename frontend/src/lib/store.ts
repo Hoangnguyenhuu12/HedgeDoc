@@ -29,7 +29,7 @@ export type Conversation = { id: string; title: string; updated: number; message
 export type Upload = { id: string; file: File; state: "waiting" | "active" | "finished" | "failed"; text: string; /** A new version of this document of someone else */ share?: string | null };
 
 /** The window that is open over the page. */
-export type Open = { what: "settings"; tab: string } | { what: "password" } | { what: "sharing"; doc: Doc };
+export type Open = { what: "settings"; tab: string } | { what: "password" } | { what: "recovery" } | { what: "sharing"; doc: Doc };
 
 export type Panel = { doc: Doc; source?: Source };
 
@@ -47,6 +47,8 @@ type State = {
   problem: string | null;
   local: boolean;
   open: Open | null;
+  /** A recovery code that was just made and is shown until the person says they have kept it */
+  recovery: string | null;
   usage: Usage | null;
 };
 
@@ -86,6 +88,7 @@ export const useStore = create<State>(() => ({
   problem: null,
   local: false,
   open: null,
+  recovery: null,
   usage: null,
 }));
 
@@ -175,7 +178,8 @@ export async function start() {
 }
 
 export async function signIn(name: string, password: string) {
-  await postJson("/api/login", { name, password });
+  const { recovery } = await (await postJson("/api/login", { name, password })).json();
+  set({ recovery });
   localStorage.setItem(SESSION, String(Date.now()));
   await start();
 }
@@ -186,10 +190,16 @@ export async function signOut() {
   location.reload(); // leaves nothing of this account in memory
 }
 
-export async function changePassword(current: string, next: string) {
+/** After a reset also the recovery code, or "start over" without what was there. */
+export async function changePassword(current: string, next: string, reset: { recovery?: string; start_over?: boolean } = {}) {
   const first = get().user?.must_change;
-  await postJson("/api/password", { current, new: next });
+  const { recovery } = await (await postJson("/api/password", { current, new: next, ...reset })).json();
+  set({ recovery });
   if (first) await start();
+}
+
+export async function newRecoveryCode(password: string): Promise<string> {
+  return (await (await postJson("/api/recovery", { password })).json()).recovery;
 }
 
 // The session ran out or was ended elsewhere
@@ -238,9 +248,10 @@ export const scopeDoc = (s: State) => s.documents?.find((d) => docKey(d) === s.s
 async function openLink() {
   const id = new URLSearchParams(location.search).get("doc");
   if (!id) return;
+  const key = location.hash.slice(1); // opens an encrypted document
   history.replaceState(null, "", location.pathname);
   try {
-    const doc: Doc = await (await postJson(`/api/shares/${encodeURIComponent(id)}`, {})).json();
+    const doc: Doc = await (await postJson(`/api/shares/${encodeURIComponent(id)}`, { key })).json();
     await loadDocuments();
     set({ panel: { doc: currentDoc(doc) as Doc } });
   } catch (error) {

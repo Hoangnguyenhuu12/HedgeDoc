@@ -1,10 +1,15 @@
-"""Settings and conversations of each person, kept in one SQLite file (data/userdata.db)."""
+"""
+Settings and conversations of each person, kept in one SQLite file (data/userdata.db).
+With a key, the title and messages of a conversation are encrypted; the times are not.
+"""
 
 import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Union
+
+from HedgeDoc.server import sealing
 
 KEPT_CONVERSATIONS = 100  # per person; the oldest go first
 
@@ -28,6 +33,7 @@ class UserData:
     def _db(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete=ON")  # what is deleted is overwritten too
         try:
             with db:
                 yield db
@@ -49,27 +55,44 @@ class UserData:
             db.execute("DELETE FROM settings WHERE owner=?", (owner,))
 
     # ------------------------------------------------------ conversations
-    def conversations(self, user_id: str) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _close(text: str, key: Optional[bytes], about: str) -> Union[str, bytes]:
+        return sealing.seal(sealing.derive(key, "conversations"), text.encode(), about) if key else text
+
+    @staticmethod
+    def _read(stored: Union[str, bytes], key: Optional[bytes], about: str) -> Optional[str]:
+        """None if this key does not open it."""
+        if isinstance(stored, str):
+            return stored
+        text = sealing.unseal(sealing.derive(key, "conversations"), stored, about) if key else None
+        return None if text is None else text.decode()
+
+    def conversations(self, user_id: str, key: Optional[bytes] = None) -> List[Dict[str, Any]]:
         """Newest first, without their messages."""
         with self._db() as db:
-            return [dict(r) for r in db.execute(
+            rows = db.execute(
                 "SELECT id, title, updated FROM conversations WHERE user_id=? ORDER BY updated DESC", (user_id,)
-            )]
+            ).fetchall()
+        opened = [{**dict(r), "title": self._read(r["title"], key, f"{user_id}:{r['id']}:title")} for r in rows]
+        return [c for c in opened if c["title"] is not None]
 
-    def messages(self, user_id: str, conversation: str) -> Optional[List[Dict[str, Any]]]:
+    def messages(self, user_id: str, conversation: str, key: Optional[bytes] = None) -> Optional[List[Dict[str, Any]]]:
         with self._db() as db:
             row = db.execute(
                 "SELECT messages FROM conversations WHERE user_id=? AND id=?", (user_id, conversation)
             ).fetchone()
-        return json.loads(row["messages"]) if row else None
+        text = self._read(row["messages"], key, f"{user_id}:{conversation}:messages") if row else None
+        return None if text is None else json.loads(text)
 
     def save_conversation(
-        self, user_id: str, conversation: str, title: str, updated: float, messages: List[Dict[str, Any]]
+        self, user_id: str, conversation: str, title: str, updated: float, messages: List[Dict[str, Any]],
+        key: Optional[bytes] = None
     ) -> None:
+        about, text = f"{user_id}:{conversation}", json.dumps(messages, ensure_ascii=False)
         with self._db() as db:
             db.execute(
                 "INSERT OR REPLACE INTO conversations VALUES(?,?,?,?,?)",
-                (user_id, conversation, title, updated, json.dumps(messages, ensure_ascii=False)),
+                (user_id, conversation, self._close(title, key, f"{about}:title"), updated, self._close(text, key, f"{about}:messages")),
             )
             db.execute(
                 "DELETE FROM conversations WHERE user_id=? AND id NOT IN "
@@ -80,3 +103,7 @@ class UserData:
     def remove_conversation(self, user_id: str, conversation: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM conversations WHERE user_id=? AND id=?", (user_id, conversation))
+
+    def forget_conversations(self, user_id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM conversations WHERE user_id=?", (user_id,))

@@ -1,4 +1,4 @@
-import { GaugeIcon, KeyRoundIcon, LogOutIcon, MonitorIcon, MoonIcon, Settings2Icon, SunIcon } from "lucide-react";
+import { GaugeIcon, KeyRoundIcon, LifeBuoyIcon, LogOutIcon, MonitorIcon, MoonIcon, Settings2Icon, SunIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Tip } from "@/components/tip";
@@ -36,6 +36,7 @@ export function AccountMenuContent() {
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => show({ what: "password" })}><KeyRoundIcon /> Đổi mật khẩu</DropdownMenuItem>
+          {!user.owner && <DropdownMenuItem onSelect={() => show({ what: "recovery" })}><LifeBuoyIcon /> Mã khôi phục</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => signOut().catch((e) => toast.error(messageOf(e)))}><LogOutIcon /> Đăng xuất</DropdownMenuItem>
         </>
       )}

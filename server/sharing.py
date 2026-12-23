@@ -1,6 +1,7 @@
 """
 Who may use a document besides the person who added it: chosen people, everyone with an account, or
 anyone signed in who opened its link. Kept in data/userdata.db beside settings and conversations.
+`name` is the file name of a document of the owner of the computer, and the id of an encrypted one (vault.py).
 """
 
 import secrets
@@ -51,6 +52,23 @@ class Shares:
         with self._db() as db:
             row = db.execute("SELECT * FROM shares WHERE owner=? AND name=?", (owner, name)).fetchone()
         return self._share(row) if row else None
+
+    def get(self, share_id: str) -> Optional[Share]:
+        with self._db() as db:
+            row = db.execute("SELECT * FROM shares WHERE id=?", (share_id,)).fetchone()
+        return self._share(row) if row else None
+
+    def readers(self, owner: str) -> Dict[str, set]:
+        """Who was chosen or came through the link, for each document this person shares."""
+        found: Dict[str, set] = {}
+        with self._db() as db:
+            for r in db.execute(
+                "SELECT s.name, p.user_id FROM shares s JOIN "
+                "(SELECT share, user_id FROM share_people UNION SELECT share, user_id FROM share_opened) p ON p.share=s.id "
+                "WHERE s.owner=?", (owner,)
+            ):
+                found.setdefault(r["name"], set()).add(r["user_id"])
+        return found
 
     def people(self, share: Share) -> Dict[str, str]:
         with self._db() as db:
@@ -107,3 +125,12 @@ class Shares:
         with self._db() as db:
             for table in ("share_people", "share_opened"):
                 db.execute(f"DELETE FROM {table} WHERE share=? AND user_id=?", (share_id, user_id))
+
+    def forget_person(self, user_id: str) -> None:
+        """
+        For someone who starts over without their key: whoever reset the password could be the one
+        who signs in now, and must not be handed what others shared with this person.
+        """
+        with self._db() as db:
+            for table in ("share_people", "share_opened"):
+                db.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))

@@ -10,8 +10,8 @@ from HedgeDoc.configs.app_config import config
 from HedgeDoc.scripts.restore_backup import restore
 from HedgeDoc.server import autostart, backup, main
 from HedgeDoc.server.userdata import KEPT_CONVERSATIONS, UserData
-from HedgeDoc.tests.test_access import GUEST, ID, OTHER, OWNER, remote, server, signed_in  # noqa: F401
-from HedgeDoc.tests.test_server import docx, events
+from HedgeDoc.tests.test_access import GUEST, ID, OTHER, OWNER, give, one_page, remote, server, signed_in  # noqa: F401
+from HedgeDoc.tests.test_server import FakeRag, docx, events
 
 PDF = b"%PDF-1.4 cua chu may"
 
@@ -121,8 +121,7 @@ def test_editor_who_lost_the_right_while_waiting_changes_nothing(share, server, 
 def test_sharing_refuses_unknown_people_and_tells_guests_no_names(share, server):  # noqa: F811
     share([("ai-do", "viewer")], status=400)
     share([(OWNER[0], "viewer")], status=400)
-    main.get_space(server.check(*GUEST)).pipeline.names.append("cua lan.pdf")
-    (main.get_space(server.check(*GUEST)).files / "cua lan.pdf").write_bytes(PDF)
+    give(signed_in(GUEST), "cua lan.pdf", one_page("Rent"))
     assert signed_in(GUEST).get("/api/documents/cua lan.pdf/sharing").json()["known"] == []
     assert set(signed_in(OWNER).get(f"{PATH}/sharing").json()["known"]) == {GUEST[0], OTHER[0]}
     assert signed_in(GUEST).get(f"{PATH}/sharing").status_code == 404
@@ -191,7 +190,7 @@ def test_everyone_tunes_only_their_own_answers(server):  # noqa: F811
         assert (asked["tuning"]["temperature"], asked["top_k"]) == expected
         assert set(asked["tuning"]) == {"temperature", "top_p", "max_tokens", "coarse_k", "semantic_share"}
     lan.post("/api/documents", files={"file": ("a.docx", docx())}).text
-    assert main.get_space(server.check(*GUEST)).pipeline.rag_client.chunk_size == 800
+    assert FakeRag.prepared == 800
     assert lan.delete("/api/settings").json() == tuning == lan.get("/api/settings").json()["tuning"]
 
 

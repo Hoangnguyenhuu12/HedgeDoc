@@ -1,6 +1,6 @@
 import { FilePlusIcon, PanelLeftOpenIcon, SquarePenIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FirstPassword, PasswordDialog, SignIn } from "@/components/account";
+import { FirstPassword, KeepRecoveryCode, PasswordDialog, RecoveryDialog, SignIn } from "@/components/account";
 import { ChatRuntime, Thread } from "@/components/chat/thread";
 import { DocumentPanel } from "@/components/document-panel";
 import { SettingsDialog } from "@/components/settings";
@@ -22,6 +22,7 @@ function OpenWindow() {
   const open = useStore((s) => s.open);
   if (open?.what === "settings") return <SettingsDialog tab={open.tab} onClose={closeWindow} />;
   if (open?.what === "password") return <PasswordDialog onClose={closeWindow} />;
+  if (open?.what === "recovery") return <RecoveryDialog onClose={closeWindow} />;
   if (open?.what === "sharing") return <ShareDialog doc={open.doc} onClose={closeWindow} />;
   return null;
 }
@@ -29,8 +30,10 @@ function OpenWindow() {
 export default function App() {
   const user = useStore((s) => s.user);
   const problem = useStore((s) => s.problem);
+  const recovery = useStore((s) => s.recovery);
   useEffect(() => void start(), []);
-  if (user) return user.must_change ? <FirstPassword /> : <Workspace />;
+  if (user?.must_change) return <FirstPassword />;
+  if (user) return recovery ? <KeepRecoveryCode code={recovery} /> : <Workspace />;
   if (user === null) return <SignIn />;
   return problem && (
     <main role="alert" className="grid min-h-dvh place-content-center justify-items-center gap-4 px-6 text-center">

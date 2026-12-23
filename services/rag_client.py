@@ -26,17 +26,17 @@ class RAGClient:
     Client for interacting with Document RAG Engine.
     """
 
-    def __init__(self, api_url: Optional[str] = None, store_dir: Optional[Path] = None):
+    def __init__(self, api_url: Optional[str] = None, store_dir: Optional[Path] = None, in_memory: bool = False):
         # A store of its own is always read directly: a remote engine would mix everyone's documents
-        self.api_url = None if store_dir else api_url or config.RAG_ENGINE_API_URL
-        self.store_dir = store_dir
+        self.api_url = None if store_dir or in_memory else api_url or config.RAG_ENGINE_API_URL
+        self.store_dir, self.in_memory = store_dir, in_memory
         self._local_pipeline = None
         self._create_lock = threading.Lock()
 
     def _get_local_pipeline(self):
         with self._create_lock:
             if self._local_pipeline is None:
-                self._local_pipeline = get_rag_pipeline(self.store_dir)
+                self._local_pipeline = get_rag_pipeline(self.store_dir, self.in_memory)
             return self._local_pipeline
 
     def get_active_models(self) -> Dict[str, str]:
@@ -96,6 +96,14 @@ class RAGClient:
         """
         pipeline = self._get_local_pipeline()
         return pipeline.vector_store.get_document_sections(file_name, pipeline.embedding_provider.dimension)
+
+    def export_document(self, file_name: str) -> bytes:
+        """The passages and vectors of one document of a store in memory, to be encrypted and put away."""
+        return self._get_local_pipeline().vector_store.export_document(file_name)
+
+    def import_document(self, file_name: str, data: bytes) -> bool:
+        """False if it was made with another embedding model, so that it has to be added again."""
+        return self._get_local_pipeline().vector_store.import_document(file_name, data)
 
     @staticmethod
     def citation_to_dict(c: Any) -> Dict[str, Any]:

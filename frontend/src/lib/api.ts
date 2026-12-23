@@ -33,7 +33,7 @@ export type ChatEvent =
   | { type: "done"; sources: Source[]; followups: string[] }
   | { type: "error"; text: string };
 
-export type User = { id: string; /** Empty while HedgeDoc has no accounts */ name: string; owner: boolean; must_change: boolean };
+export type User = { id: string; /** Empty while HedgeDoc has no accounts */ name: string; owner: boolean; must_change: boolean; /** The password was reset: only the recovery code opens the documents */ needs_recovery: boolean };
 
 export type Amounts = { questions: number; uploads: number; storage_mb: number };
 export type Limits = { [K in keyof Amounts]: number | null };

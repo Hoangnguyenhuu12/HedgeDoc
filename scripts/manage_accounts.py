@@ -4,7 +4,6 @@ Usage: double-click "Manage Accounts.bat", or: python HedgeDoc/scripts/manage_ac
 """
 
 import getpass
-import secrets
 import sys
 import time
 from pathlib import Path
@@ -13,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent))
 
 from HedgeDoc.configs.app_config import config
-from HedgeDoc.server.accounts import Accounts, User
+from HedgeDoc.server.accounts import Accounts, User, new_code
 
 MENU = """
 1. Xem danh sách tài khoản
@@ -22,13 +21,6 @@ MENU = """
 4. Khóa hoặc mở khóa
 5. Xem nhật ký đăng nhập
 0. Thoát"""
-
-# No letters or digits that look alike
-LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"
-
-
-def temporary_password() -> str:
-    return "-".join("".join(secrets.choice(LETTERS) for _ in range(4)) for _ in range(4))
 
 
 def show(accounts: Accounts) -> None:
@@ -72,16 +64,20 @@ def run(accounts: Accounts, choice: str) -> None:
     if choice == "1":
         show(accounts)
     elif choice == "2":
-        password = temporary_password()
+        password = new_code(4)
         user = accounts.add(input("Tên đăng nhập của người mới: "), password, must_change=True)
         give(user.name, password)
     elif choice == "3":
         user = choose(accounts)
+        if not user.owner:
+            print("Người này phải có mã khôi phục mới mở lại được tài liệu và lịch sử cũ. Không có mã thì mất hết.")
+            if input("Gõ CO để đặt lại mật khẩu: ").strip().lower() != "co":
+                raise ValueError("Không thay đổi gì.")
         if user.owner:
             accounts.set_password(user.id, own_password())
             print("Đã đổi mật khẩu.")
         else:
-            password = temporary_password()
+            password = new_code(4)
             accounts.set_password(user.id, password, must_change=True)
             give(user.name, password)
     elif choice == "4":

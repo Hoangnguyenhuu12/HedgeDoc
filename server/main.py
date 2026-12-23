@@ -3,23 +3,27 @@ Web server of HedgeDoc: serves the interface in web/ and the JSON API behind it.
 It only listens on 127.0.0.1. Without accounts, only this computer can use it. Once there are
 accounts (scripts/manage_accounts.py), everyone signs in, and other people can come in through an HTTPS
 tunnel whose address is in HEDGEDOC_PUBLIC_HOST. Each person has a separate store of documents, and
-can share single documents with others.
+can share single documents with others. What people other than the owner of the computer add is encrypted
+with keys that only their password or recovery code opens (accounts.py, vault.py).
 """
 
 import datetime
 import json
 import logging
+import mimetypes
 import queue
 import re
 import shutil
 import tempfile
 import threading
+import time
+import traceback
 import zipfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Dict, Iterator, List, Literal, Optional
-from urllib.parse import urlparse
+from typing import Annotated, Any, Dict, Iterator, List, Literal, Optional, Union
+from urllib.parse import quote, urlparse
 
 import httpx
 import pymupdf
@@ -36,8 +40,10 @@ from HedgeDoc.server import autostart, backup, probe
 from HedgeDoc.server.accounts import Accounts, RateLimit, User
 from HedgeDoc.server.settings import Limits, Tuning, default_limits, default_tuning
 from HedgeDoc.server.sharing import Share, Shares
+from HedgeDoc.server.spaces import SealedSpace, Space
 from HedgeDoc.server.userdata import UserData
-from HedgeDoc.services.rag_client import RAGClient, SharedDocument
+from HedgeDoc.server.vault import Vault, link_secret
+from HedgeDoc.services.rag_client import SharedDocument
 from HedgeDoc.workflows.document_pipeline import DocumentPipelineOrchestrator
 
 logger = logging.getLogger("hedgedoc")
@@ -62,6 +68,8 @@ OLLAMA_OFF = "Bộ trả lời chưa chạy. Hãy mở lại HedgeDoc (hoặc m�
 
 app = FastAPI(title="HedgeDoc", docs_url=None, redoc_url=None, openapi_url=None)
 
+IDLE = 30 * 60  # seconds until the documents of someone who does nothing leave the memory
+
 _create_lock = threading.Lock()
 _ingest_lock = threading.Lock()
 _change_lock = threading.Lock()  # removing documents; a backup needs both locks
@@ -83,6 +91,7 @@ requests_by_user = RateLimit(300, 60)
 _accounts: Optional[Accounts] = None
 _userdata: Optional[UserData] = None
 _shares: Optional[Shares] = None
+_vault: Optional[Vault] = None
 
 
 def get_accounts() -> Accounts:
@@ -108,6 +117,15 @@ def get_shares() -> Shares:
         if _shares is None or _shares._db != data._db:
             _shares = Shares(data)
         return _shares
+
+
+def get_vault() -> Vault:
+    global _vault
+    data = get_userdata()
+    with _create_lock:
+        if _vault is None or _vault._db != data._db or _vault.folder != Path(config.USERS_DIR):
+            _vault = Vault(data, config.USERS_DIR)
+        return _vault
 
 
 def cookie_name(request: Request) -> str:
@@ -194,10 +212,20 @@ class SignIn(BaseModel):
 class NewPassword(BaseModel):
     current: str = Field(min_length=1, max_length=256)
     new: str = Field(min_length=1, max_length=256)
+    # After the owner of the computer reset the password, one of these two
+    recovery: str = Field(default="", max_length=100)
+    start_over: bool = False
+
+
+class Password(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
 
 
 def public_user(user: Optional[User]) -> Optional[Dict[str, Any]]:
-    return user and {"id": user.id, "name": user.name, "owner": user.owner, "must_change": user.must_change}
+    return user and {
+        "id": user.id, "name": user.name, "owner": user.owner, "must_change": user.must_change,
+        "needs_recovery": user.needs_recovery,
+    }
 
 
 @app.get("/api/me")
@@ -223,7 +251,7 @@ def login(body: SignIn, request: Request) -> JSONResponse:
         raise HTTPException(401, "Tên đăng nhập hoặc mật khẩu không đúng.")
     login_by_name_and_ip.forget((name, ip))
     accounts.note("Đăng nhập", user.name, ip)
-    response = JSONResponse({"user": public_user(user)})
+    response = JSONResponse({"user": public_user(user), "recovery": user.recovery})
     response.set_cookie(
         cookie_name(request), accounts.open_session(user), max_age=30 * 86400, path="/",
         httponly=True, samesite="strict", secure=request.url.scheme == "https",
@@ -234,6 +262,8 @@ def login(body: SignIn, request: Request) -> JSONResponse:
 @app.post("/api/logout")
 def logout(request: Request) -> JSONResponse:
     get_accounts().close_session(request.cookies.get(cookie_name(request)))
+    if request.state.user:
+        close_spaces(request.state.user.id)
     response = JSONResponse({"ok": True})
     response.delete_cookie(
         cookie_name(request), path="/", httponly=True, samesite="strict", secure=request.url.scheme == "https"
@@ -241,63 +271,113 @@ def logout(request: Request) -> JSONResponse:
     return response
 
 
-@app.post("/api/password")
-def change_password(body: NewPassword, request: Request) -> Dict[str, bool]:
-    accounts, user, ip = get_accounts(), request.state.user, request.client.host
+def check_again(user: User, password: str, ip: str) -> User:
+    """Whoever sits at a browser that is signed in must still know the password for this."""
     if not user.name:
         raise HTTPException(404, "Chưa có tài khoản nào.")
     if not login_by_name_and_ip.take((user.id, "password")):
         raise HTTPException(429, "Bạn đã thử quá nhiều lần. Hãy đợi 15 phút rồi thử lại.")
-    if accounts.check(user.name, body.current) is None:
-        accounts.note("Sai mật khẩu khi đổi", user.name, ip)
+    checked = get_accounts().check(user.name, password)
+    if checked is None:
+        get_accounts().note("Sai mật khẩu khi đổi", user.name, ip)
         raise HTTPException(400, "Mật khẩu hiện tại không đúng.")
+    return checked
+
+
+def start_over(user: User) -> None:
+    """Nobody can open what this person had any more, so it goes. Also what others shared with them."""
+    with _change_lock:
+        for document in get_vault().erase(user.id):
+            get_shares().forget(user.id, document)
+        get_shares().forget_person(user.id)
+        get_userdata().forget_conversations(user.id)
+        get_accounts().forget_key(user.id)
+    close_spaces(user.id)
+
+
+@app.post("/api/password")
+def change_password(body: NewPassword, request: Request) -> Dict[str, Any]:
+    accounts, ip, token = get_accounts(), request.client.host, request.cookies.get(cookie_name(request))
+    user = check_again(request.state.user, body.current, ip)
+    key = user.key
+    if user.needs_recovery and not body.start_over:
+        key = accounts.recover(user.id, body.recovery)
+        if key is None:
+            raise HTTPException(400, "Mã khôi phục không đúng.")
     if body.new == body.current:
         raise HTTPException(400, "Mật khẩu mới phải khác mật khẩu hiện tại.")
     try:
-        accounts.set_password(user.id, body.new, keep=request.cookies.get(cookie_name(request)))
+        accounts.set_password(user.id, body.new, keep=token, key=key)
     except ValueError as problem:
         raise HTTPException(400, str(problem))
+    recovery = None
+    if key is None:
+        if user.needs_recovery:
+            start_over(user)
+        fresh = accounts.check(user.name, body.new)  # makes the key
+        accounts.remember_key(token, fresh.key)
+        recovery = fresh.recovery
     login_by_name_and_ip.forget((user.id, "password"))
     accounts.note("Đổi mật khẩu", user.name, ip)
-    return {"ok": True}
+    return {"ok": True, "recovery": recovery}
+
+
+@app.post("/api/recovery")
+def new_recovery(body: Password, request: Request) -> Dict[str, str]:
+    """A new recovery code, for someone who lost theirs but still knows the password."""
+    user = check_again(request.state.user, body.password, request.client.host)
+    if not user.sealed:
+        raise HTTPException(400, "Tài khoản chủ máy không cần mã khôi phục.")
+    login_by_name_and_ip.forget((user.id, "password"))
+    get_accounts().note("Tạo mã khôi phục mới", user.name, request.client.host)
+    return {"recovery": get_accounts().new_recovery(user)}
 
 
 # ------------------------------------------------- each person's own store
-@dataclass
-class Space:
-    """
-    The documents of one person. A person's questions search their own store and, by name, the single
-    documents that others share with them; never anything else of someone else's store.
-    """
-    user: User
-    files: Path
-    pipeline: DocumentPipelineOrchestrator
+_spaces: Dict[str, Union[Space, SealedSpace]] = {}
 
 
-_spaces: Dict[str, Space] = {}
-
-
-def get_space(user: User) -> Space:
+def get_space(user: User) -> Union[Space, SealedSpace]:
+    if user.sealed:
+        return sealed_space(user.id, user, user)
     with _create_lock:
-        space = _spaces.get(user.id)
-        if space is None:
-            if user.owner:
-                space = Space(user, config.RAW_DOCS_DIR, DocumentPipelineOrchestrator())
-            else:
-                folder = config.USERS_DIR / user.id
-                (folder / "raw_docs").mkdir(parents=True, exist_ok=True)
-                pipeline = DocumentPipelineOrchestrator(rag_client=RAGClient(store_dir=folder / "chroma_db"))
-                space = Space(user, folder / "raw_docs", pipeline)
-            _spaces[user.id] = space
+        if user.id not in _spaces:
+            _spaces[user.id] = Space(user, config.RAW_DOCS_DIR, DocumentPipelineOrchestrator())
+        return _spaces[user.id]
+
+
+def sealed_space(name: str, host: User, reader: User, only: Optional[str] = None) -> SealedSpace:
+    vault = get_vault()
+    with _create_lock:
+        space = _spaces.get(name)
+        if space is None or space.reader.key != reader.key:
+            space = _spaces[name] = SealedSpace(host, reader, vault, only)
+        space.seen = time.monotonic()
         return space
+
+
+def close_spaces(user_id: str) -> None:
+    """Decrypted documents, and the key to them, leave the memory."""
+    with _create_lock:
+        for name in [n for n, s in _spaces.items() if isinstance(s, SealedSpace) and s.reader.id == user_id]:
+            del _spaces[name]
+
+
+def close_idle_spaces() -> None:
+    with _create_lock:
+        for name, space in list(_spaces.items()):
+            if isinstance(space, SealedSpace) and time.monotonic() - space.seen > IDLE:
+                del _spaces[name]
 
 
 @dataclass(frozen=True)
 class Place:
     """Where a document is and what the person asking may do with it: "owner", "editor" or "viewer"."""
-    space: Space
+    space: Union[Space, SealedSpace]
     role: str = "owner"
     share: Optional[Share] = None
+    host: Optional[str] = None  # whose document it is, if it is someone else's
+    name: str = ""  # of the document, if it is someone else's
 
 
 def shared_places(user: User, share_id: Optional[str] = None) -> Dict[str, Place]:
@@ -305,8 +385,16 @@ def shared_places(user: User, share_id: Optional[str] = None) -> Dict[str, Place
     places = {}
     for share, role in get_shares().reachable(user.id, share_id):
         host = get_accounts().get(share.owner)
-        if host and has_document(get_space(host), share.name):
-            places[share.id] = Place(get_space(host), role, share)
+        if host is None:
+            continue
+        if host.sealed:
+            space = sealed_space(f"{user.id}/{share.name}", host, user, only=share.name)
+        else:
+            space = get_space(host)
+        # Not there if it was deleted, or if this person has not been given the key yet
+        name = next((name for name, ref in space.listed().items() if ref == share.name), None)
+        if name:
+            places[share.id] = Place(space, role, share, host.name, name)
     return places
 
 
@@ -315,10 +403,27 @@ def find_place(user: User, name: str, share_id: Optional[str]) -> Place:
     if not share_id:
         return Place(get_space(user))
     place = shared_places(user, share_id).get(share_id)
-    if place is None or place.share.name != name:
+    if place is None or place.name != name:
         # The same words whether it never existed or is not shared any more
         raise HTTPException(404, "Không tìm thấy tài liệu này, hoặc bạn không còn được chia sẻ.")
     return place
+
+
+def hand_out_keys(user: User) -> None:
+    """
+    Gives the people this person shares with the keys they do not have yet. Someone who had never
+    signed in at the time of sharing has no key to lock them with until later.
+    """
+    readers = get_shares().readers(user.id)
+    if not user.key or not readers:
+        return
+    vault, public = get_vault(), get_accounts().public_keys()
+    for document, people in readers.items():
+        held = vault.holders(document)
+        missing = [p for p in people if p in public and held.get(p) != public[p]]
+        opened = vault.open(document, user) if missing else None
+        for person in missing if opened else ():
+            vault.hand_over(opened, person, public[person])
 
 
 def signed_in(request: Request) -> User:
@@ -333,17 +438,12 @@ def owner_only(user: User = Depends(signed_in)) -> User:
     return user
 
 
-def own_space(user: User = Depends(signed_in)) -> Space:
-    return get_space(user)
-
-
 def readable_place(name: str, share: Optional[str] = None, user: User = Depends(signed_in)) -> Place:
     return find_place(user, name, share)
 
 
 Me = Depends(signed_in)
 Owner = Depends(owner_only)
-Own = Depends(own_space)
 Readable = Depends(readable_place)
 
 
@@ -381,9 +481,17 @@ uploads = Slots(MAX_WAITING_UPLOADS, 20)
 answers = Slots(MAX_ANSWERS_EACH, MAX_ANSWERS)
 
 
-def explain(exc: Exception) -> str:
+def log_failure(exc: BaseException, user: User) -> None:
+    """The message of an error can quote a document or its name, which for other people is nobody's business."""
+    if user.sealed:
+        logger.error("Request failed: %s\n%s", type(exc).__name__, "".join(traceback.format_tb(exc.__traceback__)))
+    else:
+        logger.error("Request failed", exc_info=exc)
+
+
+def explain(exc: Exception, user: User) -> str:
     """What to tell the user about a failure; the technical detail goes to the log."""
-    logger.exception("Request failed", exc_info=exc)
+    log_failure(exc, user)
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError)):
         return OLLAMA_OFF
     if isinstance(exc, httpx.TimeoutException):
@@ -424,62 +532,66 @@ def status(request: Request) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------- documents
-def original_file(space: Space, name: str) -> Optional[Path]:
-    path = space.files / Path(name).name
-    return path if path.is_file() else None
-
-
-def describe(place: Place, name: str, shared_names: Optional[set] = None) -> Dict[str, Any]:
+def describe(place: Place, name: str, is_shared: Optional[bool] = None) -> Dict[str, Any]:
     space, share = place.space, place.share
-    if share is None and shared_names is None:
-        shared_names = get_shares().shared_names(space.user.id)
+    if share is None and is_shared is None:
+        is_shared = space.listed().get(name) in get_shares().shared_names(space.user.id)
     kind = KINDS.get(Path(name).suffix.lower(), "other")
-    original = original_file(space, name)
+    has_original = space.has_original(name)
     return {
         "name": name,
         "title": clean_doc_title(name),
         "kind": kind,
         "share": share and share.id,
         "role": place.role,
-        "host": share and space.user.name,
-        "is_shared": share is not None or name in shared_names,
-        "has_original": original is not None,
-        "has_pages": original is not None and kind in ("pdf", "image"),
+        "host": place.host,
+        "is_shared": share is not None or is_shared,
+        "has_original": has_original,
+        "has_pages": has_original and kind in ("pdf", "image"),
     }
 
 
-def has_document(space: Space, name: str) -> bool:
-    return any(d["file_name"] == name for d in space.pipeline.list_indexed_documents())
-
-
-def require_document(space: Space, name: str) -> None:
-    if not has_document(space, name):
+def require_document(space: Union[Space, SealedSpace], name: str) -> str:
+    """Returns what a share calls the document."""
+    ref = space.listed().get(name)
+    if ref is None:
         raise HTTPException(404, "Không tìm thấy tài liệu này.")
+    return ref
 
 
-def require_original(space: Space, name: str) -> Path:
+def require_original(space: Union[Space, SealedSpace], name: str) -> Union[Path, bytes]:
     require_document(space, name)
-    path = original_file(space, name)
-    if path is None:
+    original = space.original(name)
+    if original is None:
         raise HTTPException(404, "Không còn file gốc của tài liệu này.")
-    return path
+    return original
+
+
+def open_original(space: Union[Space, SealedSpace], name: str) -> pymupdf.Document:
+    original = require_original(space, name)
+    if isinstance(original, bytes):
+        return pymupdf.open(stream=original, filetype=Path(name).suffix.lstrip(".").lower())
+    return pymupdf.open(original)
 
 
 @app.get("/api/documents")
-def documents(own: Space = Own) -> List[Dict[str, Any]]:
+def documents(user: User = Me) -> List[Dict[str, Any]]:
     try:
-        names = get_shares().shared_names(own.user.id)
-        return [describe(Place(own), d["file_name"], names) for d in own.pipeline.list_indexed_documents()] + [
-            describe(place, place.share.name) for place in shared_places(own.user).values()
+        if user.sealed:
+            hand_out_keys(user)
+        own, shared = get_space(user), get_shares().shared_names(user.id)
+        return [describe(Place(own), name, ref in shared) for name, ref in own.listed().items()] + [
+            describe(place, place.name) for place in shared_places(user).values()
         ]
     except Exception as exc:
-        raise HTTPException(500, explain(exc))
+        raise HTTPException(500, explain(exc, user))
 
 
 def ingest(place: Place, user: User, temp_dir: Path, path: Path) -> Iterator[Dict[str, Any]]:
     """Runs the pipeline in a thread, started at once, and passes its progress on as it happens."""
     events: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
     space = place.space
+    private = user.sealed or space.user.sealed
 
     def still_allowed() -> bool:
         """An editor may have lost the document while the file was waiting."""
@@ -493,20 +605,22 @@ def ingest(place: Place, user: User, temp_dir: Path, path: Path) -> Iterator[Dic
             tell("Đang kiểm tra tài liệu…", 0.1)
             problem = probe.problem(path)
             if problem:
-                logger.warning("%s refused: %s", path.name, problem)
+                logger.warning("%s refused: %s", "A file" if private else path.name, problem)
                 return events.put({"type": "error", "text": problem})
             if _ingest_lock.locked():
                 tell("Đang chờ file khác xong…", 0.1)
             with _ingest_lock:
                 if not still_allowed():
                     return events.put({"type": "error", "text": "Bạn không còn quyền sửa tài liệu này."})
-                space.pipeline.rag_client.prepare(
+                worker = space.worker()
+                worker.rag_client.prepare(
                     tuning_of(user).chunk_size, MAX_CHUNKS if user.owner else MAX_GUEST_CHUNKS,
                     lambda part: tell(f"Đang ghi nhớ nội dung… {round(part * 100)}%", part)
                 )
-                result = space.pipeline.process_document(path, progress_callback=tell)
+                result = worker.process_document(path, progress_callback=tell)
                 if result["status"] == "success":
-                    shutil.move(str(path), str(space.files / path.name))
+                    with _change_lock:
+                        space.keep(path, worker)
                     recommendation = (result.get("quality_assessment") or {}).get("recommendation")
                     scanned = (result.get("ocr_summary") or {}).get("scanned_pages")
                     events.put({
@@ -518,10 +632,13 @@ def ingest(place: Place, user: User, temp_dir: Path, path: Path) -> Iterator[Dic
                         ),
                     })
                 else:
-                    logger.warning("%s: %s %s", path.name, result.get("message"), result.get("detail", ""))
+                    if private:
+                        logger.warning("A file could not be read")
+                    else:
+                        logger.warning("%s: %s %s", path.name, result.get("message"), result.get("detail", ""))
                     events.put({"type": "error", "text": result.get("message")})
         except Exception as exc:
-            events.put({"type": "error", "text": explain(exc)})
+            events.put({"type": "error", "text": explain(exc, space.user if space.user.sealed else user)})
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
             uploads.free(user)
@@ -571,10 +688,6 @@ def count_use(user: User, kind: str, most: Optional[int]) -> bool:
     return get_accounts().use(user.id, kind, UNLIMITED if user.owner or most is None else most)
 
 
-def stored_bytes(space: Space, but: str = "") -> int:
-    return sum(f.stat().st_size for f in space.files.iterdir() if f.name != but)
-
-
 @app.post("/api/documents")
 def add_document(file: UploadFile, share: Optional[str] = None, user: User = Me) -> StreamingResponse:
     """Adds a document, or a new version of the one with that name; with ?share=, of someone else's document."""
@@ -590,7 +703,7 @@ def add_document(file: UploadFile, share: Optional[str] = None, user: User = Me)
     if place.role == "viewer":
         raise HTTPException(403, "Bạn chỉ được xem tài liệu này.")
     if not place.space.user.owner:  # the room is that of the person whose document it is
-        used = stored_bytes(place.space, but=name)
+        used = place.space.used(but=name)
         if most.storage_mb is not None and used + (file.size or 0) > most.storage_mb * 1024 * 1024:
             whose = "Bạn đã dùng" if share is None else "Chủ tài liệu đã dùng"
             raise HTTPException(413, f"{whose} gần hết {most.storage_mb} MB. Cần xóa bớt tài liệu cũ rồi thêm lại.")
@@ -621,23 +734,21 @@ def add_document(file: UploadFile, share: Optional[str] = None, user: User = Me)
 
 
 @app.delete("/api/documents/{name}")
-def remove_document(name: str, space: Space = Own) -> Dict[str, bool]:
+def remove_document(name: str, user: User = Me) -> Dict[str, bool]:
     """
     Forgets a document. The owner's original file stays in the data folder; other people cannot
     see that folder, so theirs is really deleted.
     """
-    require_document(space, name)
-    try:
-        with _change_lock:
-            ok = space.pipeline.delete_document(name)
-            original = original_file(space, name)
-            if ok and original and not space.user.owner:
-                original.unlink()
+    space = get_space(user)
+    with _change_lock:
+        ref = require_document(space, name)
+        try:
+            ok = space.remove(name)
             if ok:
-                get_shares().forget(space.user.id, name)
-        return {"ok": ok}
-    except Exception as exc:
-        raise HTTPException(500, explain(exc))
+                get_shares().forget(user.id, ref)
+            return {"ok": ok}
+        except Exception as exc:
+            raise HTTPException(500, explain(exc, user))
 
 
 Role = Literal["viewer", "editor"]
@@ -654,17 +765,26 @@ class Sharing(BaseModel):
     role: Role  # of "everyone" and "link"
 
 
-def sharing_of(request: Request, user: User, name: str) -> Dict[str, Any]:
+def sharing_of(request: Request, user: User, ref: str) -> Dict[str, Any]:
     shares, accounts = get_shares(), get_accounts()
-    share = shares.of_document(user.id, name)
+    share = shares.of_document(user.id, ref)
+    ready, secret = set(accounts.public_keys()), None
+    if user.sealed and share:
+        ready, opened = set(get_vault().holders(ref)), get_vault().open(ref, user)
+        secret = opened and get_vault().link_key(opened, user)
     names = {u.id: u.name for u in accounts.users()}
     # "localhost" in a link would lead other people to their own computer
     base = f"https://{config.PUBLIC_HOST}" if config.PUBLIC_HOST else str(request.base_url).rstrip("/")
     return {
-        "people": [{"name": names[i], "role": r} for i, r in shares.people(share).items() if i in names] if share else [],
+        "people": [
+            # Waiting: has never signed in, so there is no key yet to give them the document with
+            {"name": names[i], "role": r, "waiting": user.sealed and i not in ready}
+            for i, r in shares.people(share).items() if i in names
+        ] if share else [],
         "access": share.access if share else "restricted",
         "role": share.role if share else "viewer",
-        "link": f"{base}/?doc={share.id}" if share else None,
+        # What follows the # stays in the browser: the link opens the document, and the server does not log it
+        "link": f"{base}/?doc={share.id}" + (f"#{link_secret(secret)}" if secret else "") if share else None,
         # Only the owner knows who has an account; other people type the name of who they mean
         "known": [u.name for u in accounts.users() if u.id != user.id] if user.owner else [],
     }
@@ -678,8 +798,7 @@ def require_accounts(user: User) -> None:
 @app.get("/api/documents/{name}/sharing")
 def sharing(name: str, request: Request, user: User = Me) -> Dict[str, Any]:
     require_accounts(user)
-    require_document(get_space(user), name)
-    return sharing_of(request, user, name)
+    return sharing_of(request, user, require_document(get_space(user), name))
 
 
 @app.put("/api/documents/{name}/sharing")
@@ -696,29 +815,46 @@ def change_sharing(name: str, body: Sharing, request: Request, user: User = Me) 
             raise HTTPException(400, f"Không có tài khoản nào tên {wanted}.")
         people[ids[wanted]] = person.role
     with _change_lock:
-        require_document(get_space(user), name)
-        get_shares().save(user.id, name, body.access, body.role, people)
-    return sharing_of(request, user, name)
+        ref = require_document(get_space(user), name)
+        get_shares().save(user.id, ref, body.access, body.role, people)
+        if user.sealed:
+            readers, public = get_shares().readers(user.id).get(ref, set()), get_accounts().public_keys()
+            get_vault().grant(
+                get_vault().open(ref, user), user, {p: public[p] for p in readers if p in public},
+                everyone=body.access == "everyone", link=body.access == "link"
+            )
+    return sharing_of(request, user, ref)
+
+
+class LinkKey(BaseModel):
+    key: str = Field(default="", max_length=100)  # what follows the # in the link
 
 
 @app.post("/api/shares/{id}")
-def open_shared(id: str, user: User = Me) -> Dict[str, Any]:
+def open_shared(id: str, body: Optional[LinkKey] = None, user: User = Me) -> Dict[str, Any]:
     """Follows a link to a document. From then on it is in the person's list."""
-    get_shares().open_link(id, user.id)
+    share = get_shares().get(id)
+    if share and share.owner == user.id:  # the link of their own document
+        for name, ref in get_space(user).listed().items():
+            if ref == share.name:
+                return describe(Place(get_space(user)), name)
+    elif share and share.access == "link":
+        host = get_accounts().get(share.owner)
+        if host and (not host.sealed or get_vault().follow_link(share.name, body.key if body else "", user)):
+            get_shares().open_link(id, user.id)
     place = shared_places(user, id).get(id)
-    if place:
-        return describe(place, place.share.name)
-    # Someone who opens the link of their own document
-    for name in get_shares().shared_names(user.id):
-        if get_shares().of_document(user.id, name).id == id and has_document(get_space(user), name):
-            return describe(Place(get_space(user)), name)
-    raise HTTPException(404, "Link này không còn dùng được, hoặc tài liệu chưa được chia sẻ với bạn.")
+    if place is None:
+        raise HTTPException(404, "Link này không còn dùng được, hoặc tài liệu chưa được chia sẻ với bạn.")
+    return describe(place, place.name)
 
 
 @app.delete("/api/shares/{id}")
 def leave_shared(id: str, user: User = Me) -> Dict[str, bool]:
     """Takes a document of someone else off one's own list."""
-    get_shares().leave(id, user.id)
+    share = get_shares().get(id)
+    if share and share.owner != user.id:
+        get_shares().leave(id, user.id)
+        get_vault().take_back(share.name, user.id)
     return {"ok": True}
 
 
@@ -727,13 +863,13 @@ def document_text(name: str, place: Place = Readable) -> List[Dict[str, Any]]:
     require_document(place.space, name)
     return [
         {"location": readable_location(s["location"]), "text": passage(s["text"])}
-        for s in place.space.pipeline.rag_client.get_document_sections(name)
+        for s in place.space.ready().rag_client.get_document_sections(name)
     ]
 
 
 @app.get("/api/documents/{name}/pages")
 def page_count(name: str, place: Place = Readable) -> Dict[str, int]:
-    with pymupdf.open(require_original(place.space, name)) as doc:
+    with open_original(place.space, name) as doc:
         return {"count": len(doc)}
 
 
@@ -742,7 +878,7 @@ class Marks(BaseModel):
 
 
 def render_page(space: Space, name: str, number: int, texts: List[str]) -> Response:
-    with pymupdf.open(require_original(space, name)) as doc:
+    with open_original(space, name) as doc:
         if not 1 <= number <= len(doc):
             raise HTTPException(404, "Không có trang này.")
         page = doc[number - 1]
@@ -775,8 +911,14 @@ def marked_page_image(name: str, number: int, marks: Marks, place: Place = Reada
 
 
 @app.get("/api/documents/{name}/file")
-def download(name: str, place: Place = Readable) -> FileResponse:
-    return FileResponse(require_original(place.space, name), filename=name)
+def download(name: str, place: Place = Readable) -> Response:
+    original = require_original(place.space, name)
+    if isinstance(original, Path):
+        return FileResponse(original, filename=name)
+    return Response(
+        original, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(name, safe='')}"}
+    )
 
 
 # -------------------------------------------------------------------- chat
@@ -837,6 +979,7 @@ def readable_location(location: str) -> str:
 def to_sources(space: Space, citations: List[Dict[str, Any]], shared: Dict[str, Place]) -> List[Dict[str, Any]]:
     """Citations grouped by place in the document, best first."""
     places: Dict[Any, Dict[str, Any]] = {}
+    known, public = space.listed(), get_shares().shared_names(space.user.id)
     for c in citations:
         home = shared.get(c["share"]) if c.get("share") else Place(space)
         if home is None:
@@ -846,7 +989,7 @@ def to_sources(space: Space, citations: List[Dict[str, Any]], shared: Dict[str, 
         if key in places:
             places[key]["texts"].append(text)
         else:
-            places[key] = {**describe(home, c["source"]), "page": c["page"], "location": readable_location(c.get("location")), "texts": [text]}
+            places[key] = {**describe(home, c["source"], known.get(c["source"]) in public), "page": c["page"], "location": readable_location(c.get("location")), "texts": [text]}
     return list(places.values())
 
 
@@ -869,8 +1012,8 @@ def remembered(space: Space, q: Question, tuning: Tuning) -> Iterator[Dict[str, 
     yield {"type": "compacting"}
     try:
         summary = space.pipeline.coordinator.research_agent.compact(turns[:-RECENT_TURNS])[:8000]
-    except Exception:
-        logger.exception("Could not summarise the conversation")
+    except Exception as exc:
+        log_failure(exc, space.user)
         return turns[-6:]
     if not summary:
         return turns[-6:]
@@ -886,13 +1029,13 @@ def answer(space: Space, user: User, q: Question) -> Iterator[Dict[str, Any]]:
     try:
         tuning, shared = tuning_of(user), shared_places(user)
         history = yield from remembered(space, q, tuning)
-        result = space.pipeline.stream_query(
+        result = space.ready().stream_query(
             query_text=q.question,
             top_k=tuning.top_k,
             tuning=tuning.for_question(),
             chat_history=history,
             doc_name=q.document,
-            shared=[SharedDocument(key, p.share.name, p.space.pipeline.rag_client) for key, p in shared.items()],
+            shared=[SharedDocument(key, p.name, p.space.ready().rag_client) for key, p in shared.items()],
             share=q.share if q.document else None
         )
         yield {"type": "started"}
@@ -906,7 +1049,7 @@ def answer(space: Space, user: User, q: Question) -> Iterator[Dict[str, Any]]:
             "followups": result["suggested_followups"],
         }
     except Exception as exc:
-        yield {"type": "error", "text": explain(exc)}
+        yield {"type": "error", "text": explain(exc, user)}
     finally:
         answers.free(user)
 
@@ -931,14 +1074,18 @@ class SavedConversation(BaseModel):
 ConversationId = Annotated[str, PathParam(pattern=r"^[0-9a-f-]{36}$")]
 
 
+def conversation_key(user: User) -> Optional[bytes]:
+    return user.key if user.sealed else None
+
+
 @app.get("/api/conversations")
 def conversations(user: User = Me) -> List[Dict[str, Any]]:
-    return get_userdata().conversations(user.id)
+    return get_userdata().conversations(user.id, conversation_key(user))
 
 
 @app.get("/api/conversations/{id}")
 def conversation(id: ConversationId, user: User = Me) -> List[Dict[str, Any]]:
-    messages = get_userdata().messages(user.id, id)
+    messages = get_userdata().messages(user.id, id, conversation_key(user))
     if messages is None:
         raise HTTPException(404, "Không tìm thấy cuộc trò chuyện này.")
     return messages
@@ -946,7 +1093,7 @@ def conversation(id: ConversationId, user: User = Me) -> List[Dict[str, Any]]:
 
 @app.put("/api/conversations/{id}")
 def save_conversation(id: ConversationId, body: SavedConversation, user: User = Me) -> Dict[str, bool]:
-    get_userdata().save_conversation(user.id, id, body.title, body.updated, body.messages)
+    get_userdata().save_conversation(user.id, id, body.title, body.updated, body.messages, conversation_key(user))
     return {"ok": True}
 
 
@@ -991,7 +1138,7 @@ def usage(user: User = Me) -> Dict[str, Any]:
         today = get_accounts().used(who.id)
         return {
             "questions": today.get("questions", 0), "uploads": today.get("uploads", 0),
-            "storage_mb": round(stored_bytes(get_space(who)) / 1024 ** 2, 1),
+            "storage_mb": round((get_vault().size(who.id) if who.sealed else get_space(who).used()) / 1024 ** 2, 1),
         }
 
     nothing = Limits(questions=None, uploads=None, storage_mb=None)

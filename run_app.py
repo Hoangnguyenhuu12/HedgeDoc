@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -50,6 +51,19 @@ def start_ollama() -> None:
         time.sleep(0.5)
 
 
+def forget_leftovers() -> None:
+    """A file being added is in the temporary folder, unencrypted, and stays there if HedgeDoc is closed meanwhile."""
+    for folder in Path(tempfile.gettempdir()).glob("hedgedoc_*"):
+        if folder.is_dir() and time.time() - folder.stat().st_mtime > 3600:  # not of another HedgeDoc at work
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def every_minute(action) -> None:
+    while True:
+        time.sleep(60)
+        action()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT") or 8501))
@@ -63,12 +77,14 @@ def main() -> None:
             webbrowser.open(address)
         return
 
+    forget_leftovers()
     start_ollama()
     from HedgeDoc.server import backup
-    from HedgeDoc.server.main import LOCAL_USER, app, get_accounts, get_space, make_backup
+    from HedgeDoc.server.main import LOCAL_USER, app, close_idle_spaces, get_accounts, get_space, make_backup
     if config.PUBLIC_HOSTS and not get_accounts().exist():
         print("Chưa có tài khoản nào nên HedgeDoc chưa nhận người khác. Hãy mở: Manage Accounts.bat")
     threading.Thread(target=get_space, args=[LOCAL_USER], daemon=True).start()  # so the first page opens faster
+    threading.Thread(target=every_minute, args=[close_idle_spaces], daemon=True).start()
     backup.start_daily(make_backup, config.BACKUP_DIR)
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [address]).start()

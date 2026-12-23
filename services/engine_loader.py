@@ -61,8 +61,8 @@ def get_ocr_pipeline(enable_vlm: bool = False) -> Any:
 from HedgeDoc.configs.app_config import config
 
 
-def get_rag_pipeline(store_dir: Optional[Path] = None) -> Any:
-    """Returns an instance of DocumentRAGPipeline from document-rag-engine, with its index in store_dir."""
+def get_rag_pipeline(store_dir: Optional[Path] = None, in_memory: bool = False) -> Any:
+    """Returns an instance of DocumentRAGPipeline from document-rag-engine, with its index in store_dir or only in memory."""
     pkg_dir = WORKSPACE_ROOT / "document-rag-engine" / "src"
     _load_package("doc_rag_pkg", pkg_dir)
     import doc_rag_pkg.pipeline.rag_pipeline as rag_p
@@ -80,5 +80,6 @@ def get_rag_pipeline(store_dir: Optional[Path] = None) -> Any:
         ollama_base_url=config.OLLAMA_BASE_URL,
         ollama_num_ctx=config.OLLAMA_NUM_CTX,
         llm_temperature=config.LLM_TEMPERATURE,
-        collection_name=config.CHROMA_COLLECTION_NAME
+        collection_name=config.CHROMA_COLLECTION_NAME,
+        in_memory=in_memory
     )
