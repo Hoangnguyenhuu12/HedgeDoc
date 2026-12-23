@@ -1,7 +1,7 @@
 """
 Script to generate rich sample datasets for HedgeDoc:
-1. data/raw_docs/bao_cao_kinh_doanh_2025.xlsx (Multi-sheet Excel workbook with comprehensive business data)
-2. data/raw_docs/chinh_sach_nhan_su_va_van_hanh_2025.docx (Multi-section Word document with corporate policies)
+1. samples/business_report_2025.xlsx (Multi-sheet Excel workbook with comprehensive business data)
+2. samples/hr_policy_2025.docx (Multi-section Word document with corporate policies)
 """
 
 from pathlib import Path
@@ -10,12 +10,12 @@ import docx
 from docx.shared import Pt, Inches, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-RAW_DOCS_DIR = Path(__file__).resolve().parent / "raw_docs"
-RAW_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+SAMPLES_DIR = Path(__file__).resolve().parent
+
 
 
 def generate_excel_data():
-    excel_path = RAW_DOCS_DIR / "bao_cao_kinh_doanh_2025.xlsx"
+    excel_path = SAMPLES_DIR / "business_report_2025.xlsx"
     print(f"Creating Excel workbook: {excel_path}...")
 
     # 1. Sheet: Tong_Quan (16 rows)
@@ -104,7 +104,7 @@ def generate_excel_data():
 
 
 def generate_docx_data():
-    docx_path = RAW_DOCS_DIR / "chinh_sach_nhan_su_va_van_hanh_2025.docx"
+    docx_path = SAMPLES_DIR / "hr_policy_2025.docx"
     print(f"Creating Word document: {docx_path}...")
 
     doc = docx.Document()

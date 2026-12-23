@@ -64,10 +64,12 @@ def main() -> None:
         return
 
     start_ollama()
-    from HedgeDoc.server.main import LOCAL_USER, app, get_accounts, get_space
+    from HedgeDoc.server import backup
+    from HedgeDoc.server.main import LOCAL_USER, app, get_accounts, get_space, make_backup
     if config.PUBLIC_HOSTS and not get_accounts().exist():
-        print("Chưa có tài khoản nào nên HedgeDoc chưa nhận người khác. Hãy mở: Quan ly tai khoan.bat")
+        print("Chưa có tài khoản nào nên HedgeDoc chưa nhận người khác. Hãy mở: Manage Accounts.bat")
     threading.Thread(target=get_space, args=[LOCAL_USER], daemon=True).start()  # so the first page opens faster
+    backup.start_daily(make_backup, config.BACKUP_DIR)
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [address]).start()
     print(f"HedgeDoc: {address}  (đóng cửa sổ này để tắt)")

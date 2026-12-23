@@ -354,7 +354,8 @@ class DocumentPipelineOrchestrator:
         query_text: str,
         top_k: int = 4,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        doc_name: Optional[str] = None
+        doc_name: Optional[str] = None,
+        tuning: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Executes query retrieval and synthesis with real-time token streaming.
@@ -364,6 +365,6 @@ class DocumentPipelineOrchestrator:
             top_k=top_k,
             chat_history=chat_history,
             doc_name=doc_name,
-            indexed_docs=self.list_indexed_documents()
+            tuning=tuning
         )
 

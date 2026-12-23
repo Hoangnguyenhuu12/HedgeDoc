@@ -13,8 +13,22 @@ from HedgeDoc.configs.app_config import config
 from HedgeDoc.server import main
 
 
+class FakeRag:
+    """Stands in for the store: copying only has to add the name on the other side."""
+    def __init__(self, pipeline):
+        self.pipeline = pipeline
+        self.chunk_size = None
+
+    def set_chunk_size(self, size):
+        self.chunk_size = size
+
+    def copy_document(self, name, target):
+        target.pipeline.names.append(name)
+
+
 class FakePipeline:
     def __init__(self):
+        self.rag_client = FakeRag(self)
         self.names = ["quy che.pdf", "bang.xlsx"]
         self.outcome = {"status": "success"}
         self.answer = iter(["Nghỉ ", "12 ngày mỗi năm."])
@@ -43,7 +57,15 @@ def pipeline(monkeypatch, tmp_path):
     fake = FakePipeline()
     monkeypatch.setattr(main, "_accounts", None)
     monkeypatch.setattr(config, "ACCOUNTS_DB", tmp_path / "db" / "accounts.db")
-    monkeypatch.setattr(main, "_spaces", {"owner": main.Space(main.LOCAL_USER, tmp_path, fake)})
+    monkeypatch.setattr(main, "_userdata", None)
+    monkeypatch.setattr(config, "USER_DATA_DB", tmp_path / "db" / "userdata.db")
+    library = FakePipeline()
+    library.names = []
+    (tmp_path / "library").mkdir()
+    monkeypatch.setattr(main, "_spaces", {
+        "owner": main.Space(main.LOCAL_USER, tmp_path, fake),
+        "shared": main.Space(main.LIBRARY, tmp_path / "library", library, shared=True),
+    })
     monkeypatch.setattr(main, "models_problem", lambda: None)
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((72, 72), "Annual leave is 12 days per year")

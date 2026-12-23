@@ -46,10 +46,12 @@ export function ChatRuntime({ children }: { children: ReactNode }) {
 }
 
 export function Thread({ onAddFiles }: { onAddFiles: () => void }) {
-  const empty = useStore((s) => !currentConversation(s)?.messages.length);
+  const opening = useStore((s) => { const c = currentConversation(s); return !!c && !c.messages; });
+  const empty = useStore((s) => !currentConversation(s)?.messages?.length);
   const currentId = useStore((s) => s.currentId);
-  const answered = useStore((s) => currentConversation(s)?.messages.at(-1)?.state === "done");
+  const answered = useStore((s) => currentConversation(s)?.messages?.at(-1)?.state === "done");
 
+  if (opening) return <div className="grid flex-1 place-items-center"><Spinner label="Đang mở cuộc trò chuyện" /></div>;
   if (empty)
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
@@ -129,7 +131,7 @@ function Welcome({ composer, onAddFiles }: { composer: ReactNode; onAddFiles: ()
           <button
             type="button"
             title={newest.name}
-            onClick={() => void ask(`Tóm tắt ${newest.title}`, newest.name)}
+            onClick={() => void ask(`Tóm tắt ${newest.title}`, newest)}
             className="flex min-h-10 max-w-full animate-in-up items-center gap-1 rounded-full pr-3 text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             {/* As wide as the button above it, so that the texts line up */}

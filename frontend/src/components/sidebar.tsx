@@ -1,14 +1,16 @@
-import { MoonIcon, PanelLeftCloseIcon, PlusIcon, SearchIcon, SquarePenIcon, SunIcon, Trash2Icon } from "lucide-react";
+import { MoonIcon, PanelLeftCloseIcon, PlusIcon, SearchIcon, SquarePenIcon, SunIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { AccountMenu } from "@/components/account";
 import { DocIcon } from "@/components/doc-icon";
 import { LogoMark } from "@/components/logo";
+import { SettingsButton } from "@/components/settings";
 import { Tip } from "@/components/tip";
 import { Button } from "@/components/ui/button";
 import { IndeterminateBar, SkeletonLines } from "@/components/ui/xevrion-loader-set";
 import {
   dismissUpload, openConversation, removeConversation, retryUpload, useStore, type Upload,
 } from "@/lib/store";
+import { docKey } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const SHORT_LIST = 6;
@@ -45,6 +47,7 @@ export function Sidebar({ onAddFiles, onCollapse, onNavigate }: Props) {
         <History onNavigate={onNavigate} />
       </div>
       <div className="shrink-0 border-t p-2.5">
+        <SettingsButton className={row} />
         <ThemeButton />
         <AccountMenu className={row} />
       </div>
@@ -59,7 +62,7 @@ const Heading = ({ id, children }: { id: string; children: ReactNode }) => (
 function Documents({ onNavigate }: { onNavigate: () => void }) {
   const documents = useStore((s) => s.documents);
   const uploads = useStore((s) => s.uploads);
-  const openName = useStore((s) => s.panel?.doc.name);
+  const openKey = useStore((s) => s.panel && docKey(s.panel.doc));
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState("");
   const many = (documents?.length ?? 0) > SHORT_LIST;
@@ -86,16 +89,17 @@ function Documents({ onNavigate }: { onNavigate: () => void }) {
       <ul>
         {uploads.map((upload) => <UploadRow key={upload.id} upload={upload} />)}
         {shown.map((doc) => (
-          <li key={doc.name}>
+          <li key={docKey(doc)}>
             <button
               type="button"
               title={doc.name}
-              aria-current={doc.name === openName}
+              aria-current={docKey(doc) === openKey}
               className={row}
               onClick={() => { useStore.setState({ panel: { doc } }); onNavigate(); }}
             >
               <DocIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{doc.title}</span>
+              <span className="min-w-0 flex-1 truncate">{doc.title}</span>
+              {doc.shared && <UsersIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="Dùng chung" />}
             </button>
           </li>
         ))}
@@ -173,7 +177,7 @@ function History({ onNavigate }: { onNavigate: () => void }) {
               size="icon-sm"
               aria-label={`Xóa cuộc trò chuyện ${c.title}`}
               className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-              onClick={() => removeConversation(c.id)}
+              onClick={() => void removeConversation(c.id)}
             >
               <Trash2Icon />
             </Button>

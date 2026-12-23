@@ -45,7 +45,8 @@ class MultiAgentCoordinator:
         top_k: int = 4,
         chat_history: Optional[List[Dict[str, str]]] = None,
         indexed_docs: Optional[List[Dict[str, Any]]] = None,
-        doc_name: Optional[str] = None
+        doc_name: Optional[str] = None,
+        tuning: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Answers a question, optionally from one document only (doc_name).
@@ -54,7 +55,7 @@ class MultiAgentCoordinator:
             suggested_followups may gain entries until the stream is finished.
         """
         if indexed_docs is None:
-            indexed_docs = self.rag_client.list_indexed_documents()
+            indexed_docs = self.rag_client.list_searchable_documents()
         lang = detect_language(query)
 
         def written(stream, followups):
@@ -105,7 +106,9 @@ class MultiAgentCoordinator:
                 target = indexed_docs[0]
             # With a document chosen by hand, a summary "of something" is about that topic, not the whole file
             if target and (generic or not doc_name):
-                res = self.research_agent.stream_summarize_document(target["file_name"], lang=lang)
+                res = self.research_agent.stream_summarize_document(
+                    target["file_name"], lang=lang, shared=bool(target.get("shared")), tuning=tuning
+                )
                 if res["stream"]:
                     return reply("document_summary", stream=res["stream"], citations=res["citations"])
             elif generic:
@@ -120,7 +123,8 @@ class MultiAgentCoordinator:
             query=self.frontdesk_agent.strip_courtesy(query),
             top_k=top_k,
             chat_history=chat_history,
-            doc_name=doc_name
+            doc_name=doc_name,
+            tuning=tuning
         )
         if res["stream"]:
             return reply("research_specialist", stream=res["stream"], citations=res["citations"])

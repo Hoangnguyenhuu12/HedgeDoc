@@ -1,4 +1,4 @@
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, FileSearchIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, FileSearchIcon, SparklesIcon, Trash2Icon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Markdown } from "@/components/markdown";
@@ -9,8 +9,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines, Spinner } from "@/components/ui/xevrion-loader-set";
-import { api, docUrl, isAbort, messageOf, postJson, type Doc } from "@/lib/api";
-import { ask, removeDocument, type Panel } from "@/lib/store";
+import { api, docKey, docUrl, isAbort, messageOf, postJson, type Doc } from "@/lib/api";
+import { ask, removeDocument, shareDocument, type Panel } from "@/lib/store";
 import { useStore } from "@/lib/store";
 
 type Props = Panel & { onClose: () => void; /** The panel covers the chat, so using the chat closes it. */ covers: boolean };
@@ -23,7 +23,9 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
       <header className="flex shrink-0 items-start gap-3 py-3 pr-2 pl-5">
         <div className="min-w-0 flex-1 pt-1">
           <h2 ref={title} tabIndex={-1} className="truncate font-semibold outline-none">{doc.title}</h2>
-          <p className="truncate text-sm text-muted-foreground">{source?.location ?? doc.name}</p>
+          <p className="truncate text-sm text-muted-foreground">
+            {source?.location ?? (doc.shared ? `Dùng chung · ${doc.name}` : doc.name)}
+          </p>
         </div>
         <Button variant="ghost" size="icon" aria-label="Đóng tài liệu" onClick={onClose}>
           <XIcon className="size-5" />
@@ -31,13 +33,13 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
       </header>
       {!source && <DocumentActions doc={doc} leave={() => covers && onClose()} />}
       {doc.has_pages ? (
-        <Pages key={doc.name + (source?.location ?? "")} doc={doc} first={source?.page ?? 1} texts={source?.texts} />
+        <Pages key={docKey(doc) + (source?.location ?? "")} doc={doc} first={source?.page ?? 1} texts={source?.texts} />
       ) : source ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
           <Passages texts={source.texts} />
         </div>
       ) : (
-        <FullText key={doc.name} doc={doc} />
+        <FullText key={docKey(doc)} doc={doc} />
       )}
     </div>
   );
@@ -45,7 +47,19 @@ export function DocumentPanel({ doc, source, onClose, covers }: Props) {
 
 function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
   const [removing, setRemoving] = useState(false);
-  const owner = useStore((s) => s.user?.owner);
+  const [sharing, setSharing] = useState(false);
+  const user = useStore((s) => s.user);
+  const owner = user?.owner;
+  const share = async () => {
+    setSharing(true);
+    try {
+      await shareDocument(doc, !doc.shared);
+    } catch (error) {
+      toast.error(doc.shared ? "Chưa ngừng chia sẻ được" : "Chưa chia sẻ được", { description: messageOf(error) });
+    }
+    setSharing(false);
+  };
+  const shareLabel = doc.shared ? "Ngừng chia sẻ" : "Chia sẻ với mọi người";
   const remove = async () => {
     setRemoving(true);
     try {
@@ -57,7 +71,7 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
   };
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-3">
-      <Button size="sm" className="rounded-full" onClick={() => { leave(); void ask(`Tóm tắt ${doc.title}`, doc.name); }}>
+      <Button size="sm" className="rounded-full" onClick={() => { leave(); void ask(`Tóm tắt ${doc.title}`, doc); }}>
         <SparklesIcon /> Tóm tắt
       </Button>
       <Button
@@ -65,7 +79,7 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
         variant="outline"
         className="rounded-full"
         onClick={() => {
-          useStore.setState({ scope: doc.name });
+          useStore.setState({ scope: docKey(doc) });
           leave();
           setTimeout(() => document.getElementById("question")?.focus());
         }}
@@ -73,14 +87,22 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
         <FileSearchIcon /> Chỉ hỏi tài liệu này
       </Button>
       <div className="ml-auto flex">
-        {doc.has_original && (
-          <Tip label="Tải file gốc">
-            <Button size="icon-sm" variant="ghost" asChild>
-              <a href={docUrl(doc.name, "/file")} download={doc.name} aria-label="Tải file gốc"><DownloadIcon /></a>
+        {/* Without accounts there is nobody to share with */}
+        {owner && user.name && (
+          <Tip label={shareLabel}>
+            <Button size="icon-sm" variant={doc.shared ? "secondary" : "ghost"} aria-label={shareLabel} aria-pressed={!!doc.shared} disabled={sharing} onClick={share}>
+              {sharing ? <Spinner label="Đang chuyển" className="[&_svg]:size-4" /> : <UsersIcon />}
             </Button>
           </Tip>
         )}
-        <AlertDialog>
+        {doc.has_original && (
+          <Tip label="Tải file gốc">
+            <Button size="icon-sm" variant="ghost" asChild>
+              <a href={docUrl(doc, "/file")} download={doc.name} aria-label="Tải file gốc"><DownloadIcon /></a>
+            </Button>
+          </Tip>
+        )}
+        {(owner || !doc.shared) && <AlertDialog>
           <Tip label="Xóa tài liệu">
             <AlertDialogTrigger asChild>
               <Button size="icon-sm" variant="ghost" aria-label="Xóa tài liệu" disabled={removing}>
@@ -92,8 +114,8 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
             <AlertDialogHeader>
               <AlertDialogTitle>Xóa {doc.title}?</AlertDialogTitle>
               <AlertDialogDescription>
-                HedgeDoc sẽ không trả lời từ tài liệu này nữa.
-                {doc.has_original && (owner ? " File gốc vẫn còn trong thư mục data/raw_docs." : " File gốc trên máy chủ cũng bị xóa.")}
+                HedgeDoc sẽ không trả lời {doc.shared && "bất kỳ ai "}từ tài liệu này nữa.
+                {doc.has_original && (owner ? ` File gốc vẫn còn trong thư mục data/${doc.shared ? "shared/" : ""}raw_docs.` : " File gốc trên máy chủ cũng bị xóa.")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -101,7 +123,7 @@ function DocumentActions({ doc, leave }: { doc: Doc; leave: () => void }) {
               <AlertDialogAction variant="destructive" onClick={remove}>Xóa tài liệu</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
-        </AlertDialog>
+        </AlertDialog>}
       </div>
     </div>
   );
@@ -126,8 +148,8 @@ function Pages({ doc, first, texts }: { doc: Doc; first: number; texts?: string[
   const marks = number === first ? texts : undefined;
 
   useEffect(() => {
-    api(docUrl(doc.name, "/pages")).then((r) => r.json()).then((r) => setCount(r.count), () => {});
-  }, [doc.name]);
+    api(docUrl(doc, "/pages")).then((r) => r.json()).then((r) => setCount(r.count), () => {});
+  }, [doc]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -135,7 +157,7 @@ function Pages({ doc, first, texts }: { doc: Doc; first: number; texts?: string[
     setError("");
     (async () => {
       try {
-        const path = docUrl(doc.name, `/pages/${number}`);
+        const path = docUrl(doc, `/pages/${number}`);
         const response = await (marks ? postJson(path, { texts: marks }, controller.signal) : api(path, { signal: controller.signal }));
         const blob = await response.blob();
         if (controller.signal.aborted) return;
@@ -150,7 +172,7 @@ function Pages({ doc, first, texts }: { doc: Doc; first: number; texts?: string[
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [doc.name, number, marks]);
+  }, [doc, number, marks]);
 
   const ready = page?.number === number;
   return (
@@ -190,8 +212,8 @@ function FullText({ doc }: { doc: Doc }) {
   const [sections, setSections] = useState<{ location: string; text: string }[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api(docUrl(doc.name, "/text")).then((r) => r.json()).then(setSections, (e) => setError(messageOf(e)));
-  }, [doc.name]);
+    api(docUrl(doc, "/text")).then((r) => r.json()).then(setSections, (e) => setError(messageOf(e)));
+  }, [doc]);
   return (
     <div tabIndex={0} role="region" aria-label="Nội dung tài liệu" className="min-h-0 flex-1 overflow-y-auto border-t px-5 py-5 outline-none">
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}

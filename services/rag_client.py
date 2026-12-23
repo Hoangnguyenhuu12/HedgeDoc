@@ -17,17 +17,21 @@ class RAGClient:
     Client for interacting with Document RAG Engine.
     """
 
-    def __init__(self, api_url: Optional[str] = None, store_dir: Optional[Path] = None):
+    def __init__(self, api_url: Optional[str] = None, store_dir: Optional[Path] = None, shared: Optional["RAGClient"] = None):
         # A store of its own is always read directly: a remote engine would mix everyone's documents
         self.api_url = None if store_dir else api_url or config.RAG_ENGINE_API_URL
         self.store_dir = store_dir
+        self.shared = shared  # a library searched together with this store
         self._local_pipeline = None
         self._create_lock = threading.Lock()
 
     def _get_local_pipeline(self):
         with self._create_lock:
             if self._local_pipeline is None:
-                self._local_pipeline = get_rag_pipeline(self.store_dir)
+                pipeline = get_rag_pipeline(self.store_dir)
+                if self.shared:
+                    pipeline.retriever.partners = [self.shared._get_local_pipeline().retriever]
+                self._local_pipeline = pipeline
             return self._local_pipeline
 
     def get_active_models(self) -> Dict[str, str]:
@@ -75,6 +79,19 @@ class RAGClient:
         """
         return self._get_local_pipeline().list_documents()
 
+    def list_searchable_documents(self) -> List[Dict[str, Any]]:
+        """The documents of this store and of the shared library, the latter marked as shared."""
+        shared = self.shared.list_indexed_documents() if self.shared else []
+        return self.list_indexed_documents() + [{**d, "shared": True} for d in shared]
+
+    def set_chunk_size(self, size: int) -> None:
+        """Length of the passages of documents added from now on. Only while no document is being added."""
+        self._get_local_pipeline().chunker.parent_size = size
+
+    def copy_document(self, file_name: str, target: "RAGClient") -> None:
+        source, other = self._get_local_pipeline(), target._get_local_pipeline()
+        source.vector_store.copy_document(file_name, source.embedding_provider.dimension, other.vector_store)
+
     def get_document_sections(self, file_name: str) -> List[Dict[str, Any]]:
         """
         Text of one document as it was read, in order.
@@ -89,6 +106,7 @@ class RAGClient:
             "page": c.page_number,
             "location": c.location_label,
             "score": c.score,
+            "shared": c.partner,
             "text": c.text_snippet
         }
 
@@ -181,10 +199,12 @@ class RAGClient:
         query_text: str,
         top_k: int = 4,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        doc_name: Optional[str] = None
+        doc_name: Optional[str] = None,
+        tuning: Optional[Dict[str, Any]] = None
     ) -> Tuple[List[Dict[str, Any]], Any]:
         """
         Executes hybrid retrieval and streams response tokens in real-time.
+        tuning: optional temperature, top_p, max_tokens, coarse_k and semantic_share for this question.
         Returns:
             Tuple of (citations_list, token_generator)
         """
@@ -195,7 +215,8 @@ class RAGClient:
             query=query_text,
             top_k=top_k,
             filter_doc_name=doc_name,
-            conversation_history=chat_history or []
+            conversation_history=chat_history or [],
+            **(tuning or {})
         )
 
         stream_gen = pipeline.stream_query(req)

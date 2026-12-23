@@ -1,6 +1,6 @@
 """
 Adds and manages the accounts of people who may use HedgeDoc on this computer.
-Usage: double-click "Quan ly tai khoan.bat", or: python HedgeDoc/manage_accounts.py
+Usage: double-click "Manage Accounts.bat", or: python HedgeDoc/scripts/manage_accounts.py
 """
 
 import getpass
@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent))
 
 from HedgeDoc.configs.app_config import config

@@ -1,7 +1,7 @@
 """
 Accounts, sessions and usage limits, kept in one SQLite file (data/accounts.db).
 Only hashes of passwords and session tokens are stored. Accounts are made on this computer
-with manage_accounts.py: there is no way to sign up over the network.
+with scripts/manage_accounts.py: there is no way to sign up over the network.
 """
 
 import hashlib
@@ -213,6 +213,12 @@ class Accounts:
                 "ON CONFLICT(user_id, day, kind) DO UPDATE SET count=count+1 WHERE count<?",
                 (user_id, day, kind, limit, limit),
             ).rowcount > 0
+
+    def used(self, user_id: str) -> Dict[str, int]:
+        """How often each limited thing was done today."""
+        with self._db() as db:
+            rows = db.execute("SELECT kind, count FROM usage WHERE user_id=? AND day=?", (user_id, time.strftime("%Y-%m-%d")))
+            return {r["kind"]: r["count"] for r in rows}
 
     def note(self, event: str, name: str = "", ip: str = "") -> None:
         with self._db() as db:

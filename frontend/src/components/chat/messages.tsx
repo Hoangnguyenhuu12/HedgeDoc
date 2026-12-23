@@ -6,12 +6,12 @@ import { Tip } from "@/components/tip";
 import { Button } from "@/components/ui/button";
 import { StreamingText } from "@/components/ui/streaming-text";
 import { PulseDots } from "@/components/ui/xevrion-loader-set";
-import type { Source } from "@/lib/api";
+import { docKey, type Doc, type Source } from "@/lib/api";
 import { withCitations } from "@/lib/cite";
-import { askAgain, askFollowUp, useStore, type Message } from "@/lib/store";
+import { askAgain, askFollowUp, currentDoc, useStore, type Message } from "@/lib/store";
 
 const NO_SOURCES: Source[] = [];
-const citationId = (source: Source) => `${source.name} ${source.location}`;
+const citationId = (source: Source) => `${docKey(source)} ${source.location}`;
 const useMessage = () => useAuiState((s) => s.message.metadata.custom.message as Message);
 
 export function UserMessage() {
@@ -64,7 +64,7 @@ export function AssistantMessage() {
             activeCitation={panel?.source && citationId(panel.source)}
             onCitation={({ id }) => {
               const source = sources.find((s) => citationId(s) === id)!;
-              useStore.setState({ panel: panel?.source === source ? null : { doc: source, source } });
+              useStore.setState({ panel: panel?.source === source ? null : { doc: currentDoc(source) as Doc, source } });
             }}
             followUps={isLast ? message.followups : undefined}
             onFollowUp={askFollowUp}

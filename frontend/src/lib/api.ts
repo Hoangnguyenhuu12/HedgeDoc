@@ -4,7 +4,13 @@ export type Doc = {
   kind: "pdf" | "word" | "excel" | "image" | "other";
   has_original: boolean;
   has_pages: boolean;
+  /** In the library everyone can ask, not in the reader's own store. Missing in older conversations. */
+  shared?: boolean;
 };
+
+/** Enough to tell two documents apart: a name can be used once in each of the two places. */
+export type DocRef = Pick<Doc, "name" | "shared">;
+export const docKey = (doc: DocRef) => `${doc.shared ? "shared" : "own"}/${doc.name}`;
 
 /** A place in a document that an answer draws on. */
 export type Source = Doc & { page: number; location: string; texts: string[] };
@@ -31,7 +37,8 @@ export const session = { onEnd: () => {} };
 
 export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
-export const docUrl = (name: string, rest = "") => `/api/documents/${encodeURIComponent(name)}${rest}`;
+export const docUrl = (doc: DocRef, rest = "") =>
+  `/api/documents/${encodeURIComponent(doc.name)}${rest}${doc.shared ? "?shared=true" : ""}`;
 
 export async function api(path: string, options?: RequestInit): Promise<Response> {
   let response: Response;
@@ -48,8 +55,10 @@ export async function api(path: string, options?: RequestInit): Promise<Response
   return response;
 }
 
-export const postJson = (path: string, body: unknown, signal?: AbortSignal) =>
-  api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+export const postJson = (path: string, body: unknown, signal?: AbortSignal, method = "POST") =>
+  api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+
+export const putJson = (path: string, body: unknown) => postJson(path, body, undefined, "PUT");
 
 /** Events of a streaming response, one JSON object per line. */
 export async function* events<T>(response: Response): AsyncGenerator<T> {

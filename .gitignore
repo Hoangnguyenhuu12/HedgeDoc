@@ -17,11 +17,10 @@ venv/
 .coverage
 htmlcov/
 
-# Application data
-data/chroma_db/
-# Accounts and the documents of other people: never publish
-data/accounts.db*
-data/users/
+# Everything people add: documents, their index, accounts, conversations, backups. Never publish.
+data/
+data_*/
+*.zip
 
 # Frontend
 frontend/node_modules/
@@ -29,6 +28,5 @@ frontend/node_modules/
 # Settings of this computer only
 .claude/
 
-# Private: added documents and work reports (the sample files are already tracked)
-data/raw_docs/
+# Private work reports
 reports/

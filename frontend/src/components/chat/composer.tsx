@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { storageKey, useStore } from "@/lib/store";
+import { docKey } from "@/lib/api";
+import { scopeDoc, storageKey, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 
@@ -26,7 +27,7 @@ export function DraftKeeper() {
 function ScopePicker() {
   const documents = useStore((s) => s.documents);
   const scope = useStore((s) => s.scope);
-  const chosen = documents?.find((d) => d.name === scope);
+  const chosen = useStore(scopeDoc);
   if (!documents?.length) return null;
   return (
     // In a narrow window a chosen document gets a row of its own, above the question
@@ -48,10 +49,10 @@ function ScopePicker() {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="max-h-80 w-72 rounded-xl">
           <DropdownMenuLabel className="font-normal text-muted-foreground">Tìm câu trả lời trong</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={scope ?? ""} onValueChange={(name) => useStore.setState({ scope: name || null })}>
+          <DropdownMenuRadioGroup value={scope ?? ""} onValueChange={(key) => useStore.setState({ scope: key || null })}>
             <DropdownMenuRadioItem value="">Tất cả tài liệu</DropdownMenuRadioItem>
             {documents.map((d) => (
-              <DropdownMenuRadioItem key={d.name} value={d.name}>
+              <DropdownMenuRadioItem key={docKey(d)} value={docKey(d)}>
                 <DocIcon kind={d.kind} />
                 <span className="truncate">{d.title}</span>
               </DropdownMenuRadioItem>

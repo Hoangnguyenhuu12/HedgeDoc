@@ -26,11 +26,15 @@ class AppConfig:
         load_dotenv(env_f, override=True)
 
         # Paths encapsulated inside HedgeDoc
-        self.DATA_DIR = HEDGEDOC_DIR / "data"
+        self.DATA_DIR = Path(os.getenv("HEDGEDOC_DATA_DIR") or HEDGEDOC_DIR / "data").resolve()
         self.RAW_DOCS_DIR = self.DATA_DIR / "raw_docs"
         self.CHROMA_DIR = self.DATA_DIR / "chroma_db"
         self.ACCOUNTS_DB = self.DATA_DIR / "accounts.db"
         self.USERS_DIR = self.DATA_DIR / "users"  # one folder of documents per invited person
+        self.SHARED_DIR = self.DATA_DIR / "shared"  # documents the owner shares with everyone
+        self.USER_DATA_DB = self.DATA_DIR / "userdata.db"  # settings and conversations
+        self.BACKUP_DIR = Path(os.getenv("BACKUP_DIR") or Path.home() / "HedgeDoc Backups")
+        self.BACKUPS_KEPT: int = max(int(os.getenv("BACKUPS_KEPT") or 7), 1)
 
         self.RAW_DOCS_DIR.mkdir(parents=True, exist_ok=True)
         self.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
@@ -45,9 +49,9 @@ class AppConfig:
             h.strip().lower().removeprefix("https://").rstrip("/")
             for h in os.getenv("HEDGEDOC_PUBLIC_HOST", "").split(",") if h.strip()
         }
-        self.DAILY_QUESTIONS: int = int(os.getenv("DAILY_QUESTIONS") or 100)
-        self.DAILY_UPLOADS: int = int(os.getenv("DAILY_UPLOADS") or 20)
-        self.USER_STORAGE_MB: int = int(os.getenv("USER_STORAGE_MB") or 500)
+        self.DAILY_QUESTIONS: int = int(os.getenv("DAILY_QUESTIONS") or 300)
+        self.DAILY_UPLOADS: int = int(os.getenv("DAILY_UPLOADS") or 50)
+        self.USER_STORAGE_MB: int = int(os.getenv("USER_STORAGE_MB") or 2048)
 
         # LLM & Embedding Settings. Unset values fall back to the RAG engine's own YAML configs.
         self.LLM_PROVIDER: Optional[str] = os.getenv("LLM_PROVIDER") or None

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round">
+  <title>HedgeDoc</title>
+  <!-- Baseline, then six lines of the same length at 10, 19, 28, 37, 46 and 55 degrees -->
+  <path d="M37.5 111.2H162.5"/>
+  <path d="M37.5 111.2L160.6 89.5"/>
+  <path d="M37.5 111.2L155.7 70.5"/>
+  <path d="M37.5 111.2L147.9 52.5"/>
+  <path d="M37.5 111.2L137.3 36"/>
+  <path d="M37.5 111.2L124.3 21.3"/>
+  <path d="M37.5 111.2L109.2 8.8"/>
+</svg>

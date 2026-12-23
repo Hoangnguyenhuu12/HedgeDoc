@@ -45,11 +45,13 @@ class ResearchAgent:
                 citations.append(self.rag_client.citation_to_dict(c))
         return citations[:8]
 
-    def _fit_context(self, doc_name: str, citations: List[Dict[str, Any]], lang: str) -> List[Dict[str, Any]]:
+    def _fit_context(
+        self, doc_name: str, citations: List[Dict[str, Any]], lang: str, answer_tokens: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         """Drop passages from the end until the prompt fits the model, which would otherwise cut it silently."""
         window = self.rag_client._get_local_pipeline().llm_provider.context_tokens
         if window:
-            budget = (window - min(ANSWER_TOKENS, window // 4)) * CHARS_PER_TOKEN - len(RESEARCH_SYSTEM_PROMPT)
+            budget = (window - min(answer_tokens or ANSWER_TOKENS, window // 2 if answer_tokens else window // 4)) * CHARS_PER_TOKEN - len(RESEARCH_SYSTEM_PROMPT)
             while len(citations) > 1 and len(self._build_summary_prompt(doc_name, citations, lang)) > budget:
                 citations = citations[:-1]
         return citations
@@ -79,14 +81,26 @@ class ResearchAgent:
             f"BÀI TÓM TẮT:"
         )
 
-    def stream_summarize_document(self, doc_name: str, lang: str = "vi") -> Dict[str, Any]:
-        """Citations and token stream of a document summary; `stream` is None if nothing was found."""
-        citations = self._fit_context(doc_name, self.retrieve_document_overview_context(doc_name), lang)
+    def stream_summarize_document(
+        self, doc_name: str, lang: str = "vi", shared: bool = False, tuning: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Citations and token stream of a document summary; `stream` is None if nothing was found.
+        shared: the document is in the shared library and not in the reader's own store.
+        """
+        if shared:
+            result = ResearchAgent(self.rag_client.shared).stream_summarize_document(doc_name, lang, tuning=tuning)
+            return {**result, "citations": [{**c, "shared": True} for c in result["citations"]]}
+        options = {k: v for k, v in (tuning or {}).items() if k in ("temperature", "top_p", "max_tokens")}
+        citations = self._fit_context(
+            doc_name, self.retrieve_document_overview_context(doc_name), lang, options.get("max_tokens")
+        )
         if not citations:
             return {"citations": [], "stream": None}
         stream = self.rag_client._get_local_pipeline().llm_provider.stream(
             prompt=self._build_summary_prompt(doc_name, citations, lang),
-            system_prompt=RESEARCH_SYSTEM_PROMPT
+            system_prompt=RESEARCH_SYSTEM_PROMPT,
+            **({"options": options} if options else {})
         )
         return {"citations": citations, "stream": stream}
 
@@ -95,13 +109,14 @@ class ResearchAgent:
         query: str,
         top_k: int = 4,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        doc_name: Optional[str] = None
+        doc_name: Optional[str] = None,
+        tuning: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Citations and token stream for a question; `stream` is None if nothing was found.
         Failures are raised, so that they are never reported as "not found".
         """
         citations, stream = self.rag_client.stream_query(
-            query_text=query, top_k=top_k, chat_history=chat_history, doc_name=doc_name
+            query_text=query, top_k=top_k, chat_history=chat_history, doc_name=doc_name, tuning=tuning
         )
         return {"citations": citations, "stream": stream if citations else None}
